@@ -8,7 +8,6 @@ import {
   validateNonEmptyText,
   validatePasswordStrength,
   validateUsername,
-  verifyPassword,
 } from '../security.ts';
 import {
   AppServiceError,
@@ -365,7 +364,7 @@ export function getSessionState(
 ): AuthenticatedSession {
   const ctx = resolveSessionContext(db, token, { allowLocked: true });
   return {
-    token: ctx.token,
+    token: token ?? '',
     user: ctx.user,
     permissions: ctx.permissions,
     is_locked: ctx.isLocked,
