@@ -168,9 +168,16 @@ export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): 
         'SYMLINK_ESCAPE_BLOCKED'
       );
     }
+    let targetExists = false;
     try {
       // lstat detects a symlink itself, including dangling links that existsSync ignores.
       fs.lstatSync(resolvedTarget);
+      targetExists = true;
+    } catch (targetError) {
+      if ((targetError as NodeJS.ErrnoException).code !== 'ENOENT') throw targetError;
+    }
+    if (targetExists) {
+      // Do not swallow ENOENT from realpath: a dangling symlink is not a safe missing file.
       const realTarget = fs.realpathSync.native(resolvedTarget);
       if (!within(realBase, realTarget)) {
         throw new AppServiceError(
@@ -179,8 +186,6 @@ export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): 
           'SYMLINK_ESCAPE_BLOCKED'
         );
       }
-    } catch (targetError) {
-      if ((targetError as NodeJS.ErrnoException).code !== 'ENOENT') throw targetError;
     }
   } catch (error) {
     if (error instanceof AppServiceError) throw error;
@@ -279,7 +284,14 @@ export function validateSafeStorageDirectory(
     );
   }
   try {
-    if (fs.existsSync(resolved)) {
+    let directoryExists = false;
+    try {
+      fs.lstatSync(resolved);
+      directoryExists = true;
+    } catch (statError) {
+      if ((statError as NodeJS.ErrnoException).code !== 'ENOENT') throw statError;
+    }
+    if (directoryExists) {
       const realResolved = fs.realpathSync.native(resolved);
       const realLower = realResolved.toLowerCase();
       if (forbiddenPrefixes.some((prefix) =>
