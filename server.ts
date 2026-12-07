@@ -288,7 +288,7 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
   const requestPath = req.path || '';
   const uploadRoute =
-    /(?:\/attachments(?:\/|$)|\/hr\/documents(?:\/|$)|\/bulk-import\/|\/scanner\/scan(?:\/|$)|\/inventory\/\d+\/sds(?:\/|$)|\/settings\/logo(?:\/|$))/i.test(requestPath);
+    /(?:\/attachments(?:\/|$)|\/hr\/documents(?:\/|$)|\/bulk-import\/|\/scanner\/scan(?:\/|$)|\/inventory\/\d+\/sds(?:\/|$)|\/settings\/logo(?:\/|$)|\/equipment\/\d+\/attachments(?:\/|$)|\/correspondence\/\d+\/attachments(?:\/|$)|\/reports-archive\/\d+\/attachments(?:\/|$)|\/operations\/\d+\/attachments(?:\/|$)|\/meetings\/\d+\/attachments(?:\/|$)|\/safety\/\d+\/attachments(?:\/|$))/i.test(requestPath);
   const parser = express.json({ limit: uploadRoute ? '16mb' : '2mb' });
   parser(req, res, next);
 });
