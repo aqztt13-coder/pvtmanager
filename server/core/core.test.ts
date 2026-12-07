@@ -144,6 +144,10 @@ test('LAN sample share URLs require a database-backed HMAC token', async () => {
     assert.equal(verifyLanSampleShareToken(db, 'PVT-LAN-2026-002', token), false);
     assert.equal(verifyLanSampleShareToken(db, sampleNumber, 'guess'), false);
     assert.equal(verifyLanSampleShareToken(db, sampleNumber, token.slice(1) + '0'), false);
+    const beforeUnknownCheck = db.prepare("SELECT COUNT(*) AS total FROM system_settings WHERE key GLOB 'lan_share_nonce_*'").get() as { total: number };
+    assert.equal(verifyLanSampleShareToken(db, 'PVT-LAN-UNKNOWN-999', 'a'.repeat(64)), false);
+    const afterUnknownCheck = db.prepare("SELECT COUNT(*) AS total FROM system_settings WHERE key GLOB 'lan_share_nonce_*'").get() as { total: number };
+    assert.equal(afterUnknownCheck.total, beforeUnknownCheck.total);
   } finally {
     db.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
