@@ -35,7 +35,7 @@ import {
   purgeRecycleBinItem,
   restoreRecycleBinItem,
 } from './services/recycleBinService.ts';
-import { updateSystemSettings } from './services/settingsService.ts';
+import { clearOrganizationLogo, getSystemSettings, updateSystemSettings, uploadOrganizationLogo } from './services/settingsService.ts';
 import {
   createUser,
   setUserPermissionOverrides,
@@ -176,6 +176,63 @@ test('changing the active data directory is blocked until a safe data migration 
     assert.equal(fs.existsSync(path.join(requestedDir, 'pvt_admin.db')), false);
     const total = (db.prepare('SELECT COUNT(*) AS total FROM users').get() as { total: number }).total;
     assert.equal(total, 1);
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('logo replacement commits the new reference before deleting the old file', () => {
+  const { tempDir, paths, db } = createTempSandbox();
+  try {
+    const manager = performFirstRunSetup(db, {
+      username: 'logo_tx_mgr',
+      password: 'LogoTransaction2026',
+      confirmPassword: 'LogoTransaction2026',
+      fullName: 'مدير اختبار الشعار',
+      divisionName: 'شعبة الموائع المكمنية',
+    });
+    const pngData = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
+    ]).toString('base64');
+
+    uploadOrganizationLogo(db, paths, manager.token, {
+      filename: 'first.png',
+      mimeType: 'image/png',
+      base64Data: pngData,
+    });
+    const originalName = (db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'logo_filename'"
+    ).get() as { value: string }).value;
+    const originalPath = path.join(paths.brandingDir, originalName);
+    assert.equal(fs.existsSync(originalPath), true);
+
+    db.exec(`
+      CREATE TRIGGER fail_logo_reference_update
+      BEFORE UPDATE ON system_settings
+      WHEN OLD.key = 'logo_filename'
+      BEGIN
+        SELECT RAISE(ABORT, 'intentional logo update failure');
+      END;
+    `);
+
+    assert.throws(() => uploadOrganizationLogo(db, paths, manager.token, {
+      filename: 'second.png',
+      mimeType: 'image/png',
+      base64Data: pngData,
+    }));
+
+    const stillReferenced = (db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'logo_filename'"
+    ).get() as { value: string }).value;
+    assert.equal(stillReferenced, originalName);
+    assert.equal(fs.existsSync(originalPath), true);
+    assert.equal(fs.readdirSync(paths.brandingDir).length, 1);
+
+    db.exec('DROP TRIGGER fail_logo_reference_update');
+    clearOrganizationLogo(db, paths, manager.token);
+    assert.equal(getSystemSettings(db, paths, manager.token).logo_filename, '');
+    assert.equal(fs.existsSync(originalPath), false);
   } finally {
     db.close();
     fs.rmSync(tempDir, { recursive: true, force: true });

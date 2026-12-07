@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -396,100 +397,97 @@ export function uploadOrganizationLogo(
   payload: { filename: string; mimeType: string; base64Data: string }
 ): SystemSettingsPayload {
   const ctx = assertPermission(db, token, 'settings.manage');
-  const validated = validateLogoUpload(
-    payload.filename,
-    payload.mimeType,
-    payload.base64Data
-  );
+  const validated = validateLogoUpload(payload.filename, payload.mimeType, payload.base64Data);
+  const previousRow = db
+    .prepare(`SELECT value FROM system_settings WHERE key = 'logo_filename'`)
+    .get() as { value: string } | undefined;
 
-  const safeFileName = `official-logo-${Date.now()}${validated.extension}`;
+  const safeFileName = 'official-logo-' + Date.now() + '-' +
+    crypto.randomBytes(4).toString('hex') + validated.extension;
   const targetPath = resolveConfinedPath(paths.brandingDir, safeFileName);
   fs.writeFileSync(targetPath, validated.buffer);
 
-  // Clean up previous logo file if any
-  const prevRow = db
-    .prepare(`SELECT value FROM system_settings WHERE key = 'logo_filename'`)
-    .get() as { value: string } | undefined;
-  if (prevRow?.value) {
+  try {
+    const now = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO system_settings (key, value, updated_at, updated_by)
+        VALUES ('logo_filename', ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_at = excluded.updated_at,
+          updated_by = excluded.updated_by
+      `).run(safeFileName, now, ctx.user.id);
+
+      recordAuditLog(db, {
+        userId: ctx.user.id,
+        usernameSnapshot: ctx.user.username,
+        action: 'LOGO_UPDATED',
+        targetType: 'system_settings',
+        targetId: 'logo_filename',
+        details: { filename: safeFileName, mimeType: validated.mimeType },
+      });
+    })();
+  } catch (error) {
     try {
-      const oldPath = resolveConfinedPath(
-        paths.brandingDir,
-        path.basename(prevRow.value)
-      );
-      if (fs.existsSync(oldPath)) {
-        fs.unlinkSync(oldPath);
-      }
+      fs.unlinkSync(targetPath);
     } catch {
-      // Ignore cleanup errors
+      // Ignore cleanup failure; the active DB reference remains unchanged.
+    }
+    throw error;
+  }
+
+  // Delete the previous file only after the new DB reference has committed.
+  if (previousRow?.value) {
+    try {
+      const oldPath = resolveConfinedPath(paths.brandingDir, path.basename(previousRow.value));
+      if (oldPath !== targetPath && fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+    } catch {
+      // A stale unreferenced logo is harmless; never roll back a committed reference.
     }
   }
 
-  const now = new Date().toISOString();
-  db.prepare(
-    `
-    INSERT INTO system_settings (key, value, updated_at, updated_by)
-    VALUES ('logo_filename', ?, ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      value = excluded.value,
-      updated_at = excluded.updated_at,
-      updated_by = excluded.updated_by
-  `
-  ).run(safeFileName, now, ctx.user.id);
-
-  recordAuditLog(db, {
-    userId: ctx.user.id,
-    usernameSnapshot: ctx.user.username,
-    action: 'LOGO_UPDATED',
-    targetType: 'system_settings',
-    targetId: 'logo_filename',
-    details: { filename: safeFileName, mimeType: validated.mimeType },
-  });
-
   return getSystemSettings(db, paths, token);
 }
-
 export function clearOrganizationLogo(
   db: SqliteDb,
   paths: DataPaths,
   token: string | undefined
 ): SystemSettingsPayload {
   const ctx = assertPermission(db, token, 'settings.manage');
-  const prevRow = db
+  const previousRow = db
     .prepare(`SELECT value FROM system_settings WHERE key = 'logo_filename'`)
     .get() as { value: string } | undefined;
-  if (prevRow?.value) {
-    try {
-      const oldPath = resolveConfinedPath(
-        paths.brandingDir,
-        path.basename(prevRow.value)
-      );
-      if (fs.existsSync(oldPath)) {
-        fs.unlinkSync(oldPath);
-      }
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
 
   const now = new Date().toISOString();
-  db.prepare(
-    `
-    INSERT INTO system_settings (key, value, updated_at, updated_by)
-    VALUES ('logo_filename', '', ?, ?)
-    ON CONFLICT(key) DO UPDATE SET
-      value = '',
-      updated_at = excluded.updated_at,
-      updated_by = excluded.updated_by
-  `
-  ).run(now, ctx.user.id);
+  db.transaction(() => {
+    db.prepare(`
+      INSERT INTO system_settings (key, value, updated_at, updated_by)
+      VALUES ('logo_filename', '', ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value = '',
+        updated_at = excluded.updated_at,
+        updated_by = excluded.updated_by
+    `).run(now, ctx.user.id);
 
-  recordAuditLog(db, {
-    userId: ctx.user.id,
-    usernameSnapshot: ctx.user.username,
-    action: 'LOGO_RESET',
-    targetType: 'system_settings',
-    targetId: 'logo_filename',
-  });
+    recordAuditLog(db, {
+      userId: ctx.user.id,
+      usernameSnapshot: ctx.user.username,
+      action: 'LOGO_RESET',
+      targetType: 'system_settings',
+      targetId: 'logo_filename',
+    });
+  })();
+
+  // The database no longer references this file; remove it only after commit.
+  if (previousRow?.value) {
+    try {
+      const oldPath = resolveConfinedPath(paths.brandingDir, path.basename(previousRow.value));
+      if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+    } catch {
+      // Ignore cleanup failure; the system safely falls back to its default logo.
+    }
+  }
 
   return getSystemSettings(db, paths, token);
 }
