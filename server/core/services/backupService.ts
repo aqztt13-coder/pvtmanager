@@ -682,14 +682,29 @@ export async function restoreBackupArchive(
   }
 
   const loaded = loadArchiveBufferFromTarget(dbHolder.current, input);
-  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-restore-'));
+  // Keep staged and final files on the same volume so directory/file renames remain atomic.
+  const stageDir = fs.mkdtempSync(path.join(paths.dataDir, '.pvt-restore-stage-'));
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  fs.mkdirSync(paths.backupsDir, { recursive: true });
+  const rollbackDir = fs.mkdtempSync(path.join(paths.backupsDir, `pre-restore-${stamp}-`));
+  const rollbackDbSnapshot = path.join(rollbackDir, 'pre-restore-snapshot.db');
+  const rollbackAttachmentsSnapshot = path.join(rollbackDir, 'pre-restore-attachments');
+  const previousDbPath = path.join(rollbackDir, 'previous-live.db');
+  const previousAttachmentsPath = path.join(rollbackDir, 'previous-live-attachments');
+  const previousWalPath = path.join(rollbackDir, 'previous-live.db-wal');
+  const previousShmPath = path.join(rollbackDir, 'previous-live.db-shm');
+  const stagedLiveDbPath = path.join(paths.dataDir, `.pvt-restore-${stamp}.db`);
+  const stagedLiveAttachmentsPath = path.join(paths.dataDir, `.pvt-restore-${stamp}-attachments`);
+
+  let liveDbClosed = false;
+  let liveDbMoved = false;
+  let liveAttachmentsMoved = false;
+  let newDbInstalled = false;
+  let newAttachmentsInstalled = false;
+  let reopenedDb = false;
 
   try {
-    const inspected = await inspectAndStageArchive(
-      loaded.buffer,
-      loaded.filename,
-      stageDir
-    );
+    const inspected = await inspectAndStageArchive(loaded.buffer, loaded.filename, stageDir);
     if (!inspected.result.valid) {
       throw new AppServiceError(
         `تعذر استعادة النسخة الاحتياطية لفشل فحص السلامة: ${inspected.result.issues.join(' | ')}`,
@@ -698,47 +713,67 @@ export async function restoreBackupArchive(
       );
     }
 
-    // Save pre-restore emergency rollback snapshot before modifying live files
-    const rollbackStamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const rollbackPath = path.join(paths.backupsDir, `pre-restore-${rollbackStamp}.db`);
-    await dbHolder.current.backup(rollbackPath);
-
-    // Swap live database + attachments safely
-    dbHolder.current.close();
-
-    for (const sidecar of [`${paths.dbPath}-wal`, `${paths.dbPath}-shm`]) {
-      if (fs.existsSync(sidecar)) {
-        fs.unlinkSync(sidecar);
-      }
+    // Independent rollback copies are complete before the live files are touched.
+    await dbHolder.current.backup(rollbackDbSnapshot);
+    if (fs.existsSync(paths.attachmentsDir)) {
+      fs.cpSync(paths.attachmentsDir, rollbackAttachmentsSnapshot, {
+        recursive: true,
+        errorOnExist: true,
+      });
+    } else {
+      fs.mkdirSync(rollbackAttachmentsSnapshot, { recursive: true });
     }
 
-    fs.copyFileSync(inspected.stagedDbPath, paths.dbPath);
-
-    fs.rmSync(paths.attachmentsDir, { recursive: true, force: true });
-    fs.mkdirSync(paths.attachmentsDir, { recursive: true });
-    fs.cpSync(inspected.stagedAttachmentsDir, paths.attachmentsDir, {
+    // Prepare all replacement files before closing the live database.
+    fs.copyFileSync(inspected.stagedDbPath, stagedLiveDbPath);
+    fs.cpSync(inspected.stagedAttachmentsDir, stagedLiveAttachmentsPath, {
       recursive: true,
+      errorOnExist: true,
     });
-    resolveDataPaths(paths.dataDir);
 
-    // Reopen database & ensure migrations are up to date
+    dbHolder.current.close();
+    liveDbClosed = true;
+
+    for (const [sidecar, savedSidecar] of [
+      [`${paths.dbPath}-wal`, previousWalPath],
+      [`${paths.dbPath}-shm`, previousShmPath],
+    ] as const) {
+      if (fs.existsSync(sidecar)) fs.renameSync(sidecar, savedSidecar);
+    }
+
+    fs.renameSync(paths.dbPath, previousDbPath);
+    liveDbMoved = true;
+
+    if (fs.existsSync(paths.attachmentsDir)) {
+      fs.renameSync(paths.attachmentsDir, previousAttachmentsPath);
+      liveAttachmentsMoved = true;
+    }
+
+    fs.renameSync(stagedLiveDbPath, paths.dbPath);
+    newDbInstalled = true;
+    fs.renameSync(stagedLiveAttachmentsPath, paths.attachmentsDir);
+    newAttachmentsInstalled = true;
+
     dbHolder.current = openDatabase(paths.dbPath);
+    reopenedDb = true;
     runMigrations(dbHolder.current);
+    resolveDataPaths(paths.dataDir);
 
     if (loaded.backupId) {
       try {
         dbHolder.current
-          .prepare(
-            `UPDATE backup_history SET status = 'restored' WHERE id = ?`
-          )
+          .prepare(`UPDATE backup_history SET status = 'restored' WHERE id = ?`)
           .run(loaded.backupId);
       } catch {
-        // Backup DB might not contain newer history row; safe to ignore
+        // The restored snapshot may predate its own backup-history entry.
       }
     }
 
+    const restoredActor = dbHolder.current
+      .prepare(`SELECT id FROM users WHERE id = ? AND deleted_at IS NULL`)
+      .get(ctx.user.id) as { id: number } | undefined;
     recordAuditLog(dbHolder.current, {
-      userId: ctx.user.id,
+      userId: restoredActor ? ctx.user.id : null,
       usernameSnapshot: ctx.user.username,
       action: 'BACKUP_RESTORED',
       targetType: 'backup_history',
@@ -746,17 +781,62 @@ export async function restoreBackupArchive(
       details: {
         filename: loaded.filename,
         restoredFilesCount: inspected.result.filesChecked,
-        rollbackSnapshot: path.basename(rollbackPath),
+        rollbackDirectory: path.basename(rollbackDir),
       },
     });
 
     return {
       success: true,
       restoredFilesCount: inspected.result.filesChecked,
-      message: 'تمت استعادة قاعدة البيانات والمرفقات بنجاح بعد التحقق من سلامتها.',
+      message: 'تمت استعادة قاعدة البيانات والمرفقات بعد التحقق من سلامتهما. حُفظت نسخة رجوع كاملة قبل الاستبدال.',
     };
+  } catch (error) {
+    // A failed swap must restore the prior database and the prior attachment tree together.
+    try {
+      if (reopenedDb) {
+        try { dbHolder.current.close(); } catch { /* continue rollback */ }
+      }
+      if (newDbInstalled && fs.existsSync(paths.dbPath)) {
+        fs.rmSync(paths.dbPath, { force: true });
+      }
+      if (newAttachmentsInstalled && fs.existsSync(paths.attachmentsDir)) {
+        fs.rmSync(paths.attachmentsDir, { recursive: true, force: true });
+      }
+      if (liveDbMoved && fs.existsSync(previousDbPath)) {
+        fs.renameSync(previousDbPath, paths.dbPath);
+      }
+      if (liveAttachmentsMoved && fs.existsSync(previousAttachmentsPath)) {
+        fs.renameSync(previousAttachmentsPath, paths.attachmentsDir);
+      } else if (!fs.existsSync(paths.attachmentsDir) && fs.existsSync(rollbackAttachmentsSnapshot)) {
+        fs.cpSync(rollbackAttachmentsSnapshot, paths.attachmentsDir, { recursive: true });
+      }
+      if (fs.existsSync(previousWalPath)) {
+        fs.renameSync(previousWalPath, `${paths.dbPath}-wal`);
+      }
+      if (fs.existsSync(previousShmPath)) {
+        fs.renameSync(previousShmPath, `${paths.dbPath}-shm`);
+      }
+      if (liveDbClosed) {
+        if (!fs.existsSync(paths.dbPath) && fs.existsSync(rollbackDbSnapshot)) {
+          fs.copyFileSync(rollbackDbSnapshot, paths.dbPath);
+        }
+        dbHolder.current = openDatabase(paths.dbPath);
+        reopenedDb = true;
+      }
+    } catch (rollbackError) {
+      throw new AppServiceError(
+        `فشلت الاستعادة وفشل التراجع التلقائي أيضاً. احتفظ بمجلد الرجوع ولا تحذفه: ${rollbackDir}. تفاصيل التراجع: ${rollbackError instanceof Error ? rollbackError.message : 'خطأ غير معروف'}`,
+        500,
+        'RESTORE_ROLLBACK_FAILED'
+      );
+    }
+    throw error;
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
+    if (fs.existsSync(stagedLiveDbPath)) fs.rmSync(stagedLiveDbPath, { force: true });
+    if (fs.existsSync(stagedLiveAttachmentsPath)) {
+      fs.rmSync(stagedLiveAttachmentsPath, { recursive: true, force: true });
+    }
   }
 }
 

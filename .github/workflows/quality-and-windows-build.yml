@@ -1,0 +1,55 @@
+name: Quality and Windows Build
+
+on:
+  push:
+    branches: [main, security-review-fixes]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Commit reproducible npm lockfile
+        if: github.event_name == 'push' && github.ref == 'refs/heads/security-review-fixes'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package-lock.json
+          if [ -f bun.lock ]; then git rm bun.lock; fi
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(deps): add reproducible npm lockfile [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+      - name: Verify TypeScript, tests, and renderer build
+        run: npm run verify
+
+  windows-installer:
+    runs-on: windows-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.23.0
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: Build Windows NSIS installer
+        run: npm run electron:dist
+      - name: Upload Setup.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: PVT-Administrative-System-Windows-Setup
+          path: release/*.exe
+          if-no-files-found: error

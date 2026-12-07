@@ -5,7 +5,7 @@ import { openDatabase } from '../server/core/db/connection.ts';
 import { runMigrations } from '../server/core/db/migrator.ts';
 import { FileLogger } from '../server/core/logger.ts';
 import { resolveDataPaths } from '../server/core/paths.ts';
-import { sanitizeHtmlForOfflinePrint } from '../server/core/security.ts';
+import { isPathWithinDirectory, sanitizeHtmlForOfflinePrint } from '../server/core/security.ts';
 import {
   stopBackupScheduler,
   syncBackupScheduler,
@@ -31,22 +31,28 @@ const __dirname = path.dirname(__filename);
 
 let mainWindow: BrowserWindow | null = null;
 
-function isAllowedNavigationUrl(targetUrl: string, devUrl?: string): boolean {
-  if (targetUrl.startsWith('file://')) return true;
-  if (devUrl) {
-    try {
-      const targetOrigin = new URL(targetUrl).origin;
-      const devOrigin = new URL(devUrl).origin;
-      return targetOrigin === devOrigin;
-    } catch {
-      return false;
+function isAllowedNavigationUrl(
+  targetUrl: string,
+  devUrl?: string,
+  packagedEntryPath?: string
+): boolean {
+  try {
+    const target = new URL(targetUrl);
+    if (target.protocol === 'file:') {
+      if (!packagedEntryPath) return false;
+      return path.resolve(fileURLToPath(target)) === path.resolve(packagedEntryPath);
     }
+    if (devUrl) return target.origin === new URL(devUrl).origin;
+  } catch {
+    return false;
   }
   return false;
 }
 
 function createMainWindow(): void {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const rendererDistDir = path.resolve(__dirname, '../../dist');
+  const rendererEntryPath = path.join(rendererDistDir, 'index.html');
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -69,7 +75,7 @@ function createMainWindow(): void {
   mainWindow.setMenuBarVisibility(false);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedNavigationUrl(url, devUrl)) {
+    if (!isAllowedNavigationUrl(url, devUrl, rendererEntryPath)) {
       event.preventDefault();
     }
   });
@@ -77,7 +83,7 @@ function createMainWindow(): void {
   if (devUrl) {
     void mainWindow.loadURL(devUrl);
   } else {
-    void mainWindow.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
+    void mainWindow.loadFile(rendererEntryPath);
   }
 
   mainWindow.on('closed', () => {
@@ -153,6 +159,7 @@ function toIpcError(
 
 app.whenReady().then(() => {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const rendererDistDir = path.resolve(__dirname, '../../dist');
   let devOrigin: string | null = null;
   if (devUrl) {
     try {
@@ -165,8 +172,16 @@ app.whenReady().then(() => {
   // Enforce offline-only network isolation and packaged CSP headers
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
     const url = details.url;
+    if (url.startsWith('file://')) {
+      try {
+        const requestedPath = fileURLToPath(new URL(url));
+        callback({ cancel: !isPathWithinDirectory(rendererDistDir, requestedPath) });
+      } catch {
+        callback({ cancel: true });
+      }
+      return;
+    }
     if (
-      url.startsWith('file://') ||
       url.startsWith('data:') ||
       url.startsWith('blob:') ||
       url.startsWith('devtools://') ||

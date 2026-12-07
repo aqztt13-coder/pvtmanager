@@ -9,12 +9,14 @@ import { FileLogger } from './logger.ts';
 import { resolveDataPaths } from './paths.ts';
 import {
   hashPassword,
+  isPathWithinDirectory,
   resolveConfinedPath,
   validateLogoUpload,
   validatePasswordStrength,
   verifyPassword,
 } from './security.ts';
 import { queryAuditLogs } from './services/auditService.ts';
+import { createLanSampleShareToken, verifyLanSampleShareToken } from './services/lanServerService.ts';
 import {
   authorizedAdminReset,
   getBootStatus,
@@ -33,7 +35,7 @@ import {
   purgeRecycleBinItem,
   restoreRecycleBinItem,
 } from './services/recycleBinService.ts';
-import { updateSystemSettings } from './services/settingsService.ts';
+import { clearOrganizationLogo, getSystemSettings, updateSystemSettings, uploadOrganizationLogo } from './services/settingsService.ts';
 import {
   createUser,
   setUserPermissionOverrides,
@@ -87,6 +89,30 @@ test('scrypt password hashing, strength check, path confinement, and upload magi
   );
 });
 
+test('application resource path allow-list blocks traversal outside the packaged directory', () => {
+  const root = path.resolve('/tmp/pvt-app/dist');
+  assert.equal(isPathWithinDirectory(root, path.join(root, 'index.html')), true);
+  assert.equal(isPathWithinDirectory(root, path.join(root, 'assets', 'app.js')), true);
+  assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'secret.txt')), false);
+  assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'dist-evil', 'secret.txt')), false);
+});
+
+test('LAN sample share URLs require a database-backed HMAC token', () => {
+  const { tempDir, db } = createTempSandbox();
+  try {
+    const sampleNumber = 'PVT-LAN-2026-001';
+    const token = createLanSampleShareToken(db, sampleNumber);
+    assert.match(token, /^[a-f0-9]{64}$/);
+    assert.equal(verifyLanSampleShareToken(db, sampleNumber, token), true);
+    assert.equal(verifyLanSampleShareToken(db, 'PVT-LAN-2026-002', token), false);
+    assert.equal(verifyLanSampleShareToken(db, sampleNumber, 'guess'), false);
+    assert.equal(verifyLanSampleShareToken(db, sampleNumber, token.slice(1) + '0'), false);
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test('SQLite migrations are idempotent and start with zero users for First-Run Setup', () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
@@ -119,6 +145,94 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
         }),
       AppServiceError
     );
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('changing the active data directory is blocked until a safe data migration exists', () => {
+  const { tempDir, paths, db } = createTempSandbox();
+  try {
+    const manager = performFirstRunSetup(db, {
+      username: 'data_path_mgr',
+      password: 'DataPathPassword2026',
+      confirmPassword: 'DataPathPassword2026',
+      fullName: 'مدير اختبار مسار البيانات',
+      divisionName: 'شعبة الموائع المكمنية',
+    });
+    const requestedDir = path.join(tempDir, 'new-data-location');
+    assert.throws(
+      () => updateSystemSettings(db, paths, manager.token, {
+        organization_name: 'قسم المختبرات',
+        division_name: 'شعبة الموائع المكمنية',
+        report_header_subtitle: 'ترويسة الاختبار',
+        auto_lock_minutes: 15,
+        data_dir: requestedDir,
+      }),
+      (err: unknown) => err instanceof AppServiceError && err.code === 'DATA_DIR_MIGRATION_REQUIRED'
+    );
+    assert.equal(fs.existsSync(paths.configPointerPath), false);
+    assert.equal(fs.existsSync(path.join(requestedDir, 'pvt_admin.db')), false);
+    const total = (db.prepare('SELECT COUNT(*) AS total FROM users').get() as { total: number }).total;
+    assert.equal(total, 1);
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('logo replacement commits the new reference before deleting the old file', () => {
+  const { tempDir, paths, db } = createTempSandbox();
+  try {
+    const manager = performFirstRunSetup(db, {
+      username: 'logo_tx_mgr',
+      password: 'LogoTransaction2026',
+      confirmPassword: 'LogoTransaction2026',
+      fullName: 'مدير اختبار الشعار',
+      divisionName: 'شعبة الموائع المكمنية',
+    });
+    const pngData = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
+    ]).toString('base64');
+
+    uploadOrganizationLogo(db, paths, manager.token, {
+      filename: 'first.png',
+      mimeType: 'image/png',
+      base64Data: pngData,
+    });
+    const originalName = (db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'logo_filename'"
+    ).get() as { value: string }).value;
+    const originalPath = path.join(paths.brandingDir, originalName);
+    assert.equal(fs.existsSync(originalPath), true);
+
+    db.exec(`
+      CREATE TRIGGER fail_logo_reference_update
+      BEFORE UPDATE ON system_settings
+      WHEN OLD.key = 'logo_filename'
+      BEGIN
+        SELECT RAISE(ABORT, 'intentional logo update failure');
+      END;
+    `);
+
+    assert.throws(() => uploadOrganizationLogo(db, paths, manager.token, {
+      filename: 'second.png',
+      mimeType: 'image/png',
+      base64Data: pngData,
+    }));
+
+    const stillReferenced = (db.prepare(
+      "SELECT value FROM system_settings WHERE key = 'logo_filename'"
+    ).get() as { value: string }).value;
+    assert.equal(stillReferenced, originalName);
+    assert.equal(fs.existsSync(originalPath), true);
+    assert.equal(fs.readdirSync(paths.brandingDir).length, 1);
+
+    db.exec('DROP TRIGGER fail_logo_reference_update');
+    clearOrganizationLogo(db, paths, manager.token);
+    assert.equal(getSystemSettings(db, paths, manager.token).logo_filename, '');
+    assert.equal(fs.existsSync(originalPath), false);
   } finally {
     db.close();
     fs.rmSync(tempDir, { recursive: true, force: true });

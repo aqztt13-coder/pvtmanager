@@ -102,8 +102,17 @@ export function SampleQrModal({
 
   if (!sample || !payloadObj) return null;
 
-  const lanHtmlPath = `/lan/sample/${encodeURIComponent(sample.sample_number)}`;
-  const lanPdfPath = `/lan/sample/${encodeURIComponent(sample.sample_number)}/pdf`;
+  const lanHtmlPath = payloadObj.lan_pdf_url ?? '';
+  const lanPdfPath = (() => {
+    if (!lanHtmlPath) return '';
+    try {
+      const url = new URL(lanHtmlPath);
+      url.pathname = url.pathname.endsWith('/') ? url.pathname + 'pdf' : url.pathname + '/pdf';
+      return url.toString();
+    } catch {
+      return '';
+    }
+  })();
   const logoSrc = bootStatus.logoDataUrl || DEFAULT_DIVISION_CREST;
 
   const sizeClass =
@@ -330,25 +339,31 @@ export function SampleQrModal({
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
               يمكن لمتصفحات الشبكة المحلية فتح بطاقة العينة أو تنزيل ملف PDF مباشرة عند تفعيل خادم LAN من الإعدادات.
             </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href={lanHtmlPath}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>فتح صفحة LAN للعينة</span>
-              </a>
-              <a
-                href={lanPdfPath}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-3 py-1.5 text-xs font-bold text-white dark:bg-[#C89B3C] dark:text-[#08111E]"
-              >
-                <span>تنزيل ملف PDF</span>
-              </a>
-            </div>
+            {lanHtmlPath && lanPdfPath ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <a
+                  href={lanHtmlPath}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>فتح صفحة LAN للعينة</span>
+                </a>
+                <a
+                  href={lanPdfPath}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-3 py-1.5 text-xs font-bold text-white dark:bg-[#C89B3C] dark:text-[#08111E]"
+                >
+                  <span>تنزيل ملف PDF</span>
+                </a>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                فعّل خدمة LAN من الإعدادات ثم حدّث بيانات QR لإصدار رابط مشاركة آمن.
+              </p>
+            )}
           </div>
         </div>
       </div>

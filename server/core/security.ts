@@ -87,6 +87,16 @@ export function validateNonEmptyText(
   return trimmed;
 }
 
+export function isPathWithinDirectory(baseDir: string, candidatePath: string): boolean {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const relative = path.relative(resolvedBase, resolvedCandidate);
+  return relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative));
+}
+
 export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): string {
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, untrustedSubPath);

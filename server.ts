@@ -106,6 +106,7 @@ import {
   generateSamplePdfBuffer,
   renderSampleLanHtml,
   syncLanServerWithSettings,
+  verifyLanSampleShareToken,
 } from './server/core/services/lanServerService.ts';
 import {
   createLookupValue,
@@ -274,7 +275,46 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '16mb' }));
+
+const AUTH_REQUEST_WINDOW_MS = 5 * 60 * 1000;
+const AUTH_REQUEST_LIMIT = 20;
+const AUTH_REQUEST_MAX_KEYS = 10000;
+const authRequestBuckets = new Map<string, number[]>();
+
+function rateLimitAuthRequests(req: Request, res: Response, next: NextFunction): void {
+  const now = Date.now();
+  const key = `${req.socket.remoteAddress ?? 'unknown'}:${req.path}`;
+  const recent = (authRequestBuckets.get(key) ?? []).filter(
+    (timestamp) => now - timestamp <= AUTH_REQUEST_WINDOW_MS
+  );
+  if (recent.length >= AUTH_REQUEST_LIMIT) {
+    res.status(429).json({
+      message: 'تم تجاوز عدد محاولات المصادقة المسموح به من هذا الجهاز. حاول بعد خمس دقائق.',
+      code: 'AUTH_RATE_LIMITED',
+    });
+    return;
+  }
+  recent.push(now);
+  authRequestBuckets.set(key, recent);
+
+  if (authRequestBuckets.size > AUTH_REQUEST_MAX_KEYS) {
+    for (const [bucketKey, timestamps] of authRequestBuckets) {
+      const remaining = timestamps.filter(
+        (timestamp) => now - timestamp <= AUTH_REQUEST_WINDOW_MS
+      );
+      if (remaining.length === 0) authRequestBuckets.delete(bucketKey);
+      else authRequestBuckets.set(bucketKey, remaining);
+      if (authRequestBuckets.size <= AUTH_REQUEST_MAX_KEYS) break;
+    }
+    while (authRequestBuckets.size > AUTH_REQUEST_MAX_KEYS) {
+      const oldestKey = authRequestBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      authRequestBuckets.delete(oldestKey);
+    }
+  }
+  next();
+}
 
 function extractBearerToken(req: Request): string | undefined {
   const header = req.headers.authorization;
@@ -297,12 +337,12 @@ apiRouter.get('/auth/boot-status', (_req, res) => {
   res.json(getBootStatus(getDb(), paths));
 });
 
-apiRouter.post('/auth/first-run-setup', (req, res) => {
+apiRouter.post('/auth/first-run-setup', rateLimitAuthRequests, (req, res) => {
   const session = performFirstRunSetup(getDb(), req.body);
   res.status(201).json(session);
 });
 
-apiRouter.post('/auth/login', (req, res) => {
+apiRouter.post('/auth/login', rateLimitAuthRequests, (req, res) => {
   const { username, password } = req.body ?? {};
   const session = loginWithCredentials(getDb(), username, password);
   res.json(session);
@@ -320,7 +360,7 @@ apiRouter.post('/auth/lock', (req, res) => {
   res.json(lockCurrentSession(getDb(), extractBearerToken(req)));
 });
 
-apiRouter.post('/auth/unlock', (req, res) => {
+apiRouter.post('/auth/unlock', rateLimitAuthRequests, (req, res) => {
   const { password } = req.body ?? {};
   res.json(unlockCurrentSession(getDb(), extractBearerToken(req), password));
 });
@@ -1578,6 +1618,9 @@ function assertLanPreviewEnabled(): void {
 app.get('/lan/sample/:sampleNumber/pdf', (req, res) => {
   try {
     assertLanPreviewEnabled();
+    if (!verifyLanSampleShareToken(getDb(), req.params.sampleNumber, req.query.sig)) {
+      throw new AppServiceError('رابط مشاركة العينة غير صالح أو تم إلغاؤه.', 403, 'LAN_SHARE_FORBIDDEN');
+    }
     const pdf = generateSamplePdfBuffer(getDb(), paths, req.params.sampleNumber);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -1598,6 +1641,9 @@ app.get('/lan/sample/:sampleNumber/pdf', (req, res) => {
 app.get('/lan/sample/:sampleNumber', (req, res) => {
   try {
     assertLanPreviewEnabled();
+    if (!verifyLanSampleShareToken(getDb(), req.params.sampleNumber, req.query.sig)) {
+      throw new AppServiceError('رابط مشاركة العينة غير صالح أو تم إلغاؤه.', 403, 'LAN_SHARE_FORBIDDEN');
+    }
     const html = renderSampleLanHtml(getDb(), paths, req.params.sampleNumber);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -1634,8 +1680,9 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    logger.info('server', `PVT Administrative System listening on port ${port}`);
+  const host = (process.env.PVT_BIND_HOST || '127.0.0.1').trim();
+  app.listen(port, host, () => {
+    logger.info('server', `PVT Administrative System listening on http://${host}:${port}`);
   });
 }
 

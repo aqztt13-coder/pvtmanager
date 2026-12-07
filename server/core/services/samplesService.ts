@@ -17,7 +17,7 @@ import {
 import { computeCylinderHydroState } from '../units.ts';
 import { recordAuditLog } from './auditService.ts';
 import { getHydroAlertWindowDays } from './cylindersService.ts';
-import { buildLanBaseUrls } from './lanServerService.ts';
+import { buildLanBaseUrls, buildLanSampleShareUrl } from './lanServerService.ts';
 import { assertPermission } from './rbacService.ts';
 
 const AUTO_QR_TYPES = new Set(['BOTTOM_HOLE', 'SHIPPING_BOTTLE']);
@@ -55,7 +55,7 @@ function getOptionalLanPdfUrl(db: SqliteDb, sampleNumber: string): string | unde
   }
   const port = Number.parseInt(map.get('lan_server_port') ?? '4872', 10) || 4872;
   const baseUrls = buildLanBaseUrls(port);
-  return `${baseUrls[0]}/lan/sample/${encodeURIComponent(sampleNumber)}`;
+  return buildLanSampleShareUrl(db, baseUrls[0], sampleNumber);
 }
 
 function resolveSampleTypeLabel(db: SqliteDb, codeInput: string): { code: string; label: string } {
