@@ -9,6 +9,7 @@ import { FileLogger } from './logger.ts';
 import { resolveDataPaths } from './paths.ts';
 import {
   hashPassword,
+  isPathWithinDirectory,
   resolveConfinedPath,
   validateLogoUpload,
   validatePasswordStrength,
@@ -85,6 +86,14 @@ test('scrypt password hashing, strength check, path confinement, and upload magi
       ),
     AppServiceError
   );
+});
+
+test('application resource path allow-list blocks traversal outside the packaged directory', () => {
+  const root = path.resolve('/tmp/pvt-app/dist');
+  assert.equal(isPathWithinDirectory(root, path.join(root, 'index.html')), true);
+  assert.equal(isPathWithinDirectory(root, path.join(root, 'assets', 'app.js')), true);
+  assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'secret.txt')), false);
+  assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'dist-evil', 'secret.txt')), false);
 });
 
 test('SQLite migrations are idempotent and start with zero users for First-Run Setup', () => {

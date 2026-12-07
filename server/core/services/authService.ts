@@ -25,9 +25,28 @@ import { getPublicBranding } from './settingsService.ts';
 const SESSION_DURATION_MS = 12 * 60 * 60 * 1000; // 12 hours
 const AUTH_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_AUTH_FAILURES = 5;
+const MAX_RATE_LIMIT_KEYS = 5000;
+const RATE_LIMIT_SWEEP_INTERVAL_MS = 60 * 1000;
+let lastRateLimitSweepAt = 0;
 
 const loginFailures = new Map<string, number[]>();
 const unlockFailures = new Map<string, number[]>();
+
+function boundRateLimitStore(store: Map<string, number[]>, nowMs: number): void {
+  if (nowMs - lastRateLimitSweepAt >= RATE_LIMIT_SWEEP_INTERVAL_MS) {
+    for (const [key, attempts] of store) {
+      const recent = pruneOldAttempts(attempts, nowMs);
+      if (recent.length === 0) store.delete(key);
+      else store.set(key, recent);
+    }
+    lastRateLimitSweepAt = nowMs;
+  }
+  while (store.size >= MAX_RATE_LIMIT_KEYS) {
+    const oldestKey = store.keys().next().value;
+    if (oldestKey === undefined) break;
+    store.delete(oldestKey);
+  }
+}
 
 function pruneOldAttempts(attempts: number[], nowMs: number): number[] {
   return attempts.filter((ts) => nowMs - ts <= AUTH_WINDOW_MS);
@@ -52,6 +71,7 @@ function assertWithinRateLimit(
 
 function recordAuthFailure(store: Map<string, number[]>, key: string): void {
   const nowMs = Date.now();
+  boundRateLimitStore(store, nowMs);
   const recent = pruneOldAttempts(store.get(key) ?? [], nowMs);
   recent.push(nowMs);
   store.set(key, recent);
@@ -60,6 +80,7 @@ function recordAuthFailure(store: Map<string, number[]>, key: string): void {
 export function clearAuthRateLimitsForTests(): void {
   loginFailures.clear();
   unlockFailures.clear();
+  lastRateLimitSweepAt = 0;
 }
 
 export function hasAnyUser(db: SqliteDb): boolean {
@@ -255,7 +276,7 @@ export function loginWithCredentials(
     );
   }
 
-  const rateKey = username.toLowerCase();
+  const rateKey = username.toLowerCase().slice(0, 32);
   assertWithinRateLimit(
     loginFailures,
     rateKey,
