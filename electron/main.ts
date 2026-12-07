@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../server/core/db/connection.ts';
 import { runMigrations } from '../server/core/db/migrator.ts';
 import { FileLogger } from '../server/core/logger.ts';
 import { resolveDataPaths } from '../server/core/paths.ts';
-import { isPathWithinDirectory, sanitizeHtmlForOfflinePrint } from '../server/core/security.ts';
+import { isPathWithinDirectory } from '../server/core/security.ts';
 import {
   stopBackupScheduler,
   syncBackupScheduler,
@@ -95,7 +96,90 @@ async function renderHtmlWithHiddenWindow<T>(
   html: string,
   action: (win: BrowserWindow) => Promise<T>
 ): Promise<T> {
-  const sanitizedHtml = sanitizeHtmlForOfflinePrint(html);
+  if (typeof html !== 'string' || Buffer.byteLength(html, 'utf8') > 10 * 1024 * 1024) {
+    throw new AppServiceError('محتوى الطباعة غير صالح أو يتجاوز الحجم المسموح.', 400, 'INVALID_PRINT_HTML');
+  }
+
+  const nonce = crypto.randomBytes(18).toString('base64');
+  // JSON-encode and neutralize '<' so attacker content cannot terminate the trusted script.
+  const safeHtmlJson = JSON.stringify(html).replace(/</g, '\\u003c');
+  const hostHtml = `<!doctype html>
+<html lang="ar"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';">
+</head><body>
+<iframe id="pvt-source" title="isolated print source" sandbox="allow-same-origin"></iframe>
+<script nonce="${nonce}">
+(() => {
+  const rawHtml = ${safeHtmlJson};
+  const source = document.getElementById('pvt-source');
+  window.__pvtSanitizedReady = new Promise((resolve, reject) => {
+    source.addEventListener('load', () => {
+      try {
+        const doc = source.contentDocument;
+        if (!doc || !doc.documentElement) throw new Error('Unable to parse print document');
+
+        const blocked = 'script,iframe,frame,frameset,object,embed,applet,base,link,meta[http-equiv]:not([http-equiv="Content-Security-Policy"]),form,input,button,select,textarea,video,audio,source,track';
+        doc.querySelectorAll(blocked).forEach((node) => node.remove());
+
+        doc.querySelectorAll('*').forEach((element) => {
+          [...element.attributes].forEach((attribute) => {
+            const name = attribute.name.toLowerCase();
+            const value = attribute.value.trim();
+            const lower = value.toLowerCase();
+            if (name.startsWith('on') || ['srcdoc','srcset','action','formaction','poster','xlink:href'].includes(name)) {
+              element.removeAttribute(attribute.name);
+              return;
+            }
+            if (name === 'href') {
+              if (!value.startsWith('#')) element.removeAttribute(attribute.name);
+              return;
+            }
+            if (name === 'src') {
+              if (element.tagName.toLowerCase() !== 'img' || !lower.startsWith('data:image/')) {
+                element.removeAttribute(attribute.name);
+              }
+              return;
+            }
+            if (name === 'style' && /(url\\s*\\(|expression\\s*\\(|javascript:|behavior\\s*:|-moz-binding)/i.test(value)) {
+              element.removeAttribute(attribute.name);
+            }
+          });
+        });
+
+        doc.querySelectorAll('style').forEach((style) => {
+          style.textContent = (style.textContent || '')
+            .replace(/@import[^;]+;?/gi, '')
+            .replace(/url\\(([^)]*)\\)/gi, (_match, rawUrl) =>
+              /^\\s*['"]?data:(?:image|font)\\//i.test(rawUrl) ? 'url(' + rawUrl + ')' : 'none'
+            );
+        });
+
+        let head = doc.head;
+        if (!head) {
+          head = doc.createElement('head');
+          doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+        }
+        doc.querySelectorAll('meta[http-equiv="Content-Security-Policy"]').forEach((node) => node.remove());
+        const policy = doc.createElement('meta');
+        policy.setAttribute('http-equiv', 'Content-Security-Policy');
+        policy.setAttribute('content', "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';");
+        head.insertBefore(policy, head.firstChild);
+
+        const cleanRoot = document.importNode(doc.documentElement, true);
+        document.replaceChild(cleanRoot, document.documentElement);
+        resolve(true);
+      } catch (error) {
+        reject(error);
+      }
+    }, { once: true });
+
+    // CSP is placed before all user content. The iframe has no script permission.
+    source.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; object-src \'none\'; base-uri \'none\'; form-action \'none\';">' + rawHtml;
+  });
+})();
+</script></body></html>`;
+
   const printWin = new BrowserWindow({
     show: false,
     width: 1200,
@@ -112,15 +196,14 @@ async function renderHtmlWithHiddenWindow<T>(
 
   printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   printWin.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('data:text/html')) {
-      event.preventDefault();
-    }
+    if (!url.startsWith('data:text/html')) event.preventDefault();
   });
 
   try {
     await printWin.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(sanitizedHtml)}`
+      `data:text/html;charset=utf-8,${encodeURIComponent(hostHtml)}`
     );
+    await printWin.webContents.executeJavaScript('window.__pvtSanitizedReady', true);
     return await action(printWin);
   } finally {
     if (!printWin.isDestroyed()) {
