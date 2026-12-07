@@ -16,6 +16,7 @@ import {
   verifyPassword,
 } from './security.ts';
 import { queryAuditLogs } from './services/auditService.ts';
+import { createLanSampleShareToken, verifyLanSampleShareToken } from './services/lanServerService.ts';
 import {
   authorizedAdminReset,
   getBootStatus,
@@ -94,6 +95,22 @@ test('application resource path allow-list blocks traversal outside the packaged
   assert.equal(isPathWithinDirectory(root, path.join(root, 'assets', 'app.js')), true);
   assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'secret.txt')), false);
   assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'dist-evil', 'secret.txt')), false);
+});
+
+test('LAN sample share URLs require a database-backed HMAC token', () => {
+  const { tempDir, db } = createTempSandbox();
+  try {
+    const sampleNumber = 'PVT-LAN-2026-001';
+    const token = createLanSampleShareToken(db, sampleNumber);
+    assert.match(token, /^[a-f0-9]{64}$/);
+    assert.equal(verifyLanSampleShareToken(db, sampleNumber, token), true);
+    assert.equal(verifyLanSampleShareToken(db, 'PVT-LAN-2026-002', token), false);
+    assert.equal(verifyLanSampleShareToken(db, sampleNumber, 'guess'), false);
+    assert.equal(verifyLanSampleShareToken(db, sampleNumber, token.slice(1) + '0'), false);
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test('SQLite migrations are idempotent and start with zero users for First-Run Setup', () => {
