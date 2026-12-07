@@ -263,43 +263,40 @@ export function validateSafeStorageDirectory(
       'FORBIDDEN_DIRECTORY'
     );
   }
+  try {
+    if (fs.existsSync(resolved)) {
+      const realResolved = fs.realpathSync.native(resolved);
+      const realLower = realResolved.toLowerCase();
+      if (forbiddenPrefixes.some((prefix) =>
+        realLower === prefix || realLower.startsWith(prefix + path.sep)
+      )) {
+        throw new AppServiceError(
+          `لا يُسمح بمجلد مرتبط رمزياً بمجلد نظام (${labelAr}).`,
+          400,
+          'FORBIDDEN_DIRECTORY'
+        );
+      }
+      return realResolved;
+    }
+  } catch (error) {
+    if (error instanceof AppServiceError) throw error;
+    throw new AppServiceError('تعذر التحقق من المسار الحقيقي للمجلد.', 400, 'PATH_REALPATH_FAILED');
+  }
   return resolved;
 }
 
 const MAX_PRINT_HTML_BYTES = 10 * 1024 * 1024; // 10 MB
 
-export function sanitizeHtmlForOfflinePrint(rawHtml: unknown): string {
-  if (typeof rawHtml !== 'string' || rawHtml.trim() === '') {
-    throw new AppServiceError('محتوى الطباعة غير صالح.', 400, 'INVALID_HTML');
-  }
-  if (Buffer.byteLength(rawHtml, 'utf8') > MAX_PRINT_HTML_BYTES) {
-    throw new AppServiceError(
-      'حجم مستند الطباعة يتجاوز الحد الأقصى المسموح به.',
-      400,
-      'HTML_TOO_LARGE'
-    );
-  }
-
-  const cspMeta =
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;" />';
-
-  let sanitized = rawHtml
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/<(iframe|object|embed|applet|base)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src|action)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi, '$1=$2#$2');
-
-  if (!/http-equiv\s*=\s*["']?Content-Security-Policy["']?/i.test(sanitized)) {
-    if (/<head\b[^>]*>/i.test(sanitized)) {
-      sanitized = sanitized.replace(/<head\b[^>]*>/i, (m) => `${m}\n${cspMeta}`);
-    } else {
-      sanitized = `${cspMeta}\n${sanitized}`;
-    }
-  }
-  return sanitized;
+/**
+ * This legacy helper is intentionally disabled: regex-based HTML filtering is not a
+ * security boundary. Electron printing must use the isolated DOM-sandbox renderer.
+ */
+export function sanitizeHtmlForOfflinePrint(_rawHtml: unknown): string {
+  throw new AppServiceError(
+    'عرض HTML للطباعة يجب أن يمر عبر نافذة العرض المعزولة في Electron.',
+    501,
+    'SANDBOXED_HTML_RENDERER_REQUIRED'
+  );
 }
 
 export interface ValidatedLogoFile {
