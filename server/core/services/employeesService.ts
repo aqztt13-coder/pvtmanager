@@ -1,5 +1,5 @@
 import type { SqliteDb } from '../db/connection.ts';
-import { escapeLikePattern, validateNonEmptyText } from '../security.ts';
+import { escapeLikePattern, normalizeBoundedInteger, validateNonEmptyText } from '../security.ts';
 import {
   AppServiceError,
   type AttendanceStatus,
@@ -117,8 +117,8 @@ export function listEmployees(
 ): PaginatedResult<EmployeeRecord> {
   const ctx = assertPermission(db, token, 'employees.view');
 
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(200, Math.max(5, Math.floor(params.pageSize ?? 25)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 25, 5, 200);
   const offset = (page - 1) * pageSize;
 
   const where: string[] = ['e.deleted_at IS NULL'];
