@@ -1,6 +1,8 @@
 import type { SqliteDb } from '../db/connection.ts';
 import { buildSampleQrPayload, parseScannedQrCode } from '../qrPayload.ts';
-import { validateNonEmptyText } from '../security.ts';
+import {
+  normalizeBoundedInteger,
+validateNonEmptyText } from '../security.ts';
 import {
   AppServiceError,
   type CustodyStage,
@@ -148,8 +150,8 @@ export function listSamples(
   assertPermission(db, token, 'samples.view');
 
   const alertDays = getHydroAlertWindowDays(db);
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(100, Math.max(5, Math.floor(params.pageSize ?? 15)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 15, 5, 100);
   const offset = (page - 1) * pageSize;
 
   const where: string[] = ['s.deleted_at IS NULL'];
