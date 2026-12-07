@@ -326,6 +326,18 @@ app.whenReady().then(() => {
     current: openDatabase(paths.dbPath),
   };
   runMigrations(dbHolder.current, logger);
+  const sessionCleanupTimer = setInterval(() => {
+    try {
+      dbHolder.current
+        .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+        .run(new Date().toISOString());
+    } catch (error) {
+      logger.warn('auth.sessions', 'Periodic expired-session cleanup failed', error);
+    }
+  }, 15 * 60 * 1000);
+  sessionCleanupTimer.unref();
+  app.on('before-quit', () => clearInterval(sessionCleanupTimer));
+
   syncLanServerWithSettings(dbHolder.current, paths, logger);
   syncBackupScheduler(dbHolder, paths, logger);
 
