@@ -30,14 +30,20 @@ function getLanProtocol(): 'http' | 'https' {
   return process.env.PVT_LAN_TLS_CERT_FILE && process.env.PVT_LAN_TLS_KEY_FILE ? 'https' : 'http';
 }
 
+function getLanBindHost(): string {
+  const configured = process.env.PVT_LAN_BIND_HOST?.trim();
+  if (configured) return configured;
+  // Bind to one active LAN address rather than every network interface by default.
+  return getLanIpv4Addresses()[0] ?? '127.0.0.1';
+}
+
 export function buildLanBaseUrls(port: number): string[] {
-  const ips = getLanIpv4Addresses();
   const protocol = getLanProtocol();
-  const urls = ips.map((ip) => `${protocol}://${ip}:${port}`);
-  if (urls.length === 0) {
-    urls.push(`${protocol}://127.0.0.1:${port}`);
+  const bindHost = getLanBindHost();
+  if (bindHost === '0.0.0.0' || bindHost === '::') {
+    return getLanIpv4Addresses().map((ip) => `${protocol}://${ip}:${port}`);
   }
-  return urls;
+  return [`${protocol}://${bindHost}:${port}`];
 }
 
 function writeLanShareSecret(db: SqliteDb, secret: string): void {
@@ -651,7 +657,7 @@ export function syncLanServerWithSettings(
     }
   });
 
-  const bindHost = (process.env.PVT_LAN_BIND_HOST || '0.0.0.0').trim();
+  const bindHost = getLanBindHost();
   srv.listen(targetPort, bindHost, () => {
     logger?.info('lan.server', `LAN sample server listening on ${getLanProtocol()}://${bindHost}:${targetPort}`);
   });
