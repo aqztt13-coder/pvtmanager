@@ -1,4 +1,5 @@
 import type { SqliteDb } from '../db/connection.ts';
+import { hashSessionToken } from '../security.ts';
 import {
   AppServiceError,
   type PermissionCode,
@@ -104,7 +105,7 @@ export function resolveSessionContext(
       WHERE s.token = ?
     `
     )
-    .get(token.trim()) as
+    .get(hashSessionToken(token.trim())) as
     | (UserSummary & {
         token: string;
         expires_at: string;
