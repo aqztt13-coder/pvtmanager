@@ -1,4 +1,5 @@
 import type { SqliteDb } from '../db/connection.ts';
+import { normalizeBoundedInteger } from '../security.ts';
 import type {
   GlobalSearchCategory,
   GlobalSearchResponse,
@@ -24,7 +25,7 @@ export function globalSearch(
 ): GlobalSearchResponse {
   const ctx = resolveSessionContext(db, token, { allowLocked: false });
   const query = (queryRaw ?? '').trim();
-  const limit = Math.min(25, Math.max(1, Math.floor(limitPerCategory)));
+  const limit = normalizeBoundedInteger(limitPerCategory, 8, 1, 25);
 
   if (!query || query.length < 1) {
     return {
