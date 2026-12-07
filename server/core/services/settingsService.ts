@@ -21,20 +21,31 @@ import { recordAuditLog } from './auditService.ts';
 import { assertPermission } from './rbacService.ts';
 
 function computeLanUrls(port: number): string[] {
+  const tlsEnabled = Boolean(
+    process.env.PVT_LAN_TLS_CERT_FILE && process.env.PVT_LAN_TLS_KEY_FILE
+  );
+  const protocol = tlsEnabled ? 'https' : 'http';
+  const configuredHost = process.env.PVT_LAN_BIND_HOST?.trim();
   const ifaces = os.networkInterfaces();
-  const urls: string[] = [];
+  const addresses: string[] = [];
   for (const entries of Object.values(ifaces)) {
     if (!entries) continue;
     for (const info of entries) {
       if (info.family === 'IPv4' && !info.internal && info.address) {
-        urls.push(`http://${info.address}:${port}`);
+        addresses.push(info.address);
       }
     }
   }
-  if (urls.length === 0) {
-    urls.push(`http://127.0.0.1:${port}`);
+
+  if (configuredHost && configuredHost !== '0.0.0.0' && configuredHost !== '::') {
+    return [`${protocol}://${configuredHost}:${port}`];
   }
-  return urls;
+  if (configuredHost === '0.0.0.0' || configuredHost === '::') {
+    return (addresses.length ? addresses : ['127.0.0.1'])
+      .map((address) => `${protocol}://${address}:${port}`);
+  }
+  const defaultHost = addresses[0] ?? '127.0.0.1';
+  return [`${protocol}://${defaultHost}:${port}`];
 }
 
 function readSettingsMap(db: SqliteDb): Record<string, string> {
