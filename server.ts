@@ -275,22 +275,12 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use(express.json({
-  // Keep the normal API payload small; only known upload endpoints may use the 16 MB ceiling.
-  limit: '16mb',
-  verify(req, _res, buffer) {
-    const requestPath = (req as Request).path || '';
-    const uploadRoute = /\/(?:attachments?(?:\/|$)|employee-files\/|bulk-import\/|scanner\/scan|sds\/)/i.test(requestPath);
-    const allowedBytes = uploadRoute ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
-    if (buffer.length > allowedBytes) {
-      const error = new Error('حجم بيانات الطلب يتجاوز الحد المسموح لهذا المسار.');
-      (error as Error & { status?: number; statusCode?: number; type?: string }).status = 413;
-      (error as Error & { status?: number; statusCode?: number; type?: string }).statusCode = 413;
-      (error as Error & { status?: number; statusCode?: number; type?: string }).type = 'entity.too.large';
-      throw error;
-    }
-  },
-}));
+app.use((req, res, next) => {
+  const requestPath = req.path || '';
+  const uploadRoute = /\\/(?:attachments?(?:\\/|$)|employee-files\\/|bulk-import\\/|scanner\\/scan|sds\\/)/i.test(requestPath);
+  const parser = express.json({ limit: uploadRoute ? '16mb' : '2mb' });
+  parser(req, res, next);
+});
 
 const AUTH_REQUEST_WINDOW_MS = 5 * 60 * 1000;
 const AUTH_REQUEST_LIMIT = 20;
