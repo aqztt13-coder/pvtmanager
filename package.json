@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "node scripts/clean.mjs",
     "lint": "tsc --noEmit",
-    "electron:compile": "tsc -p electron/tsconfig.json",
+    "electron:compile": "tsc -p electron/tsconfig.json && node scripts/build-preload.mjs",
     "electron:dist": "npm run build && npm run electron:compile && electron-builder --win --config electron-builder.yml --publish never",
     "typecheck:electron": "tsc -p electron/tsconfig.json --noEmit",
     "test": "tsx --test server/core/core.test.ts server/core/phase2.test.ts server/core/phase3.test.ts server/core/phase4.test.ts server/core/phase5.test.ts",

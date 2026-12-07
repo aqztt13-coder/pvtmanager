@@ -62,7 +62,7 @@ function createMainWindow(): void {
     title: 'نظام الإدارة المتكامل لشعبة الموائع المكمنية (PVT)',
     backgroundColor: '#0B192C',
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
