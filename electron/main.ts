@@ -196,7 +196,7 @@ async function renderHtmlWithHiddenWindow<T>(
   const hostHtml = [
     '<!doctype html>',
     '<html><head><meta charset="utf-8">',
-    '<meta http-equiv="Content-Security-Policy" content="default-src \\'none\\'; script-src \\'none\\'; style-src \\'unsafe-inline\\'; img-src data:; font-src data:; frame-src \\'self\\' data: blob:; object-src \\'none\\'; base-uri \\'none\\'; form-action \\'none\\';">',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';">`,
     '</head><body></body></html>',
   ].join('');
 
