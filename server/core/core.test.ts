@@ -61,7 +61,7 @@ function createTempSandbox() {
 
 test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', async () => {
   const hashed = await hashPassword('OilGas2026');
-  assert.match(hashed, /^scrypt\\$65536\\$8\\$1\\$/);
+  assert.equal(hashed.split('$').slice(0, 4).join('$'), 'scrypt$65536$8$1');
   assert.equal(await verifyPassword('OilGas2026', hashed), true);
   assert.equal(await verifyPassword('WrongPass1', hashed), false);
   assert.equal(await verifyPasswordOrDummy('WrongPass1'), false);
@@ -70,7 +70,7 @@ test('scrypt password hashing, strength check, path confinement, and upload magi
   const legacyDigest = crypto.scryptSync('LegacyOil2026', legacySalt, 64, {
     N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024,
   }).toString('hex');
-  const legacyHash = ['scrypt', legacySalt, legacyDigest].join('
+  const legacyHash = ['scrypt', legacySalt, legacyDigest].join(String.fromCharCode(36));
   assert.equal(normalizeBoundedInteger(Number.NaN, 15, 5, 100), 15);
   assert.equal(normalizeBoundedInteger(5000, 15, 5, 100), 100);
   assert.throws(() => validateSafeStorageDirectory('/etc/cron.d'), AppServiceError);
