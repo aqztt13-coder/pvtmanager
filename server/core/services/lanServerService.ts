@@ -222,6 +222,7 @@ export function renderSampleLanHtml(
   const branding = getPublicBranding(db, paths);
   const encodedNum = encodeURIComponent(sample.sample_number);
   const shareToken = createLanSampleShareToken(db, sample.sample_number);
+  const printNonce = crypto.randomBytes(18).toString('base64');
 
   const custodyRows =
     custody.length > 0
@@ -246,6 +247,7 @@ export function renderSampleLanHtml(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${printNonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>بطاقة بيانات العينة ${escapeHtml(sample.sample_number)}</title>
   <style>
     * { box-sizing: border-box; }
@@ -371,7 +373,7 @@ export function renderSampleLanHtml(
         </div>
       </div>
       <div class="actions">
-        <button class="btn btn-primary" onclick="window.print()">طباعة / حفظ كـ PDF</button>
+        <button id="print-sample-sheet" class="btn btn-primary" type="button">طباعة / حفظ كـ PDF</button>
         <a class="btn" href="/lan/sample/${encodedNum}/pdf?sig=${shareToken}">تنزيل ملف PDF</a>
       </div>
     </div>
@@ -417,6 +419,9 @@ export function renderSampleLanHtml(
       </tbody>
     </table>
   </div>
+  <script nonce="${printNonce}">
+    document.getElementById('print-sample-sheet')?.addEventListener('click', () => window.print());
+  </script>
 </body>
 </html>`;
 }
@@ -607,7 +612,6 @@ export function syncLanServerWithSettings(
           'Referrer-Policy': 'no-referrer',
           'X-Content-Type-Options': 'nosniff',
           'X-Frame-Options': 'DENY',
-          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';",
         });
         res.end(html);
         return;
