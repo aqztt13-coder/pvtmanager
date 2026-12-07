@@ -1,5 +1,7 @@
 import type { SqliteDb } from '../db/connection.ts';
-import { validateNonEmptyText } from '../security.ts';
+import {
+  normalizeBoundedInteger,
+validateNonEmptyText } from '../security.ts';
 import {
   AppServiceError,
   type FieldRecord,
@@ -36,8 +38,8 @@ export function listFields(
 ): PaginatedResult<FieldRecord> {
   assertPermission(db, token, 'fields.view');
 
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(100, Math.max(5, Math.floor(params.pageSize ?? 20)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 20, 5, 100);
   const offset = (page - 1) * pageSize;
 
   const where: string[] = ['f.deleted_at IS NULL'];
@@ -309,8 +311,8 @@ export function listWells(
 ): PaginatedResult<WellRecord> {
   assertPermission(db, token, 'wells.view');
 
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(100, Math.max(5, Math.floor(params.pageSize ?? 20)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 20, 5, 100);
   const offset = (page - 1) * pageSize;
 
   const where: string[] = ['w.deleted_at IS NULL', 'f.deleted_at IS NULL'];
