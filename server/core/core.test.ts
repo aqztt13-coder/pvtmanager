@@ -178,6 +178,18 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
     assert.equal(storedSession.token, hashSessionToken(managerSession.token));
     assert.equal(getSessionState(db, managerSession.token).token, managerSession.token);
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, false);
+    const assertGenericLoginFailure = (error: unknown) =>
+      error instanceof AppServiceError &&
+      error.code === 'INVALID_CREDENTIALS' &&
+      error.message === 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+    await assert.rejects(
+      () => loginWithCredentials(db, 'unknown_user', 'WrongPassword2026'),
+      assertGenericLoginFailure
+    );
+    await assert.rejects(
+      () => loginWithCredentials(db, 'pvt_admin', 'WrongPassword2026'),
+      assertGenericLoginFailure
+    );
 
     await assert.rejects(
       () =>
