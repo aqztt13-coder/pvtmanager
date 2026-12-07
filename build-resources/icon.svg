@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="navyBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1F3A" />
+      <stop offset="100%" stop-color="#071426" />
+    </linearGradient>
+    <linearGradient id="goldAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E5BC5E" />
+      <stop offset="100%" stop-color="#C89B3C" />
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="44" fill="url(#navyBg)" stroke="url(#goldAccent)" stroke-width="10" />
+  <circle cx="128" cy="128" r="82" fill="none" stroke="#C89B3C" stroke-opacity="0.32" stroke-width="3" />
+  <path d="M128 54 C128 54 176 112 176 146 C176 174 154 194 128 194 C102 194 80 174 80 146 C80 112 128 54 128 54 Z" fill="url(#goldAccent)" />
+  <path d="M110 144 C110 132 118 118 128 104 C138 118 146 132 146 144 C146 156 138 164 128 164 C118 164 110 156 110 144 Z" fill="#0B1F3A" />
+  <text x="128" y="220" text-anchor="middle" font-family="Cairo, Arial, sans-serif" font-size="22" font-weight="700" fill="#E5BC5E" letter-spacing="2">PVT</text>
+</svg>

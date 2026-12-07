@@ -1,0 +1,6 @@
+{
+  "name": "PVT Administrative System | نظام الإدارة المتكامل لشعبة الموائع المكمنية",
+  "description": "نظام الإدارة المتكامل لشعبة الموائع المكمنية (PVT) - قسم المختبرات والسيطرة النوعية، قطاع النفط والغاز العراقي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

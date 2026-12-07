@@ -1,0 +1,37 @@
+appId: iq.oilgas.pvt.admin
+productName: PVT Administrative System
+copyright: Reservoir Fluids Division - Laboratories & Quality Control Department (Iraq)
+directories:
+  output: release
+  buildResources: build-resources
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - node_modules/@fontsource/cairo/files/**/*
+  - node_modules/@fontsource/ibm-plex-mono/files/**/*
+  - package.json
+extraResources:
+  - from: docs
+    to: docs
+    filter:
+      - '**/*'
+asar: true
+asarUnpack:
+  - node_modules/better-sqlite3/**/*
+win:
+  icon: build-resources/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: PVT-Administrative-System-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  installerIcon: build-resources/icon.ico
+  uninstallerIcon: build-resources/icon.ico
+  shortcutName: نظام الإدارة المتكامل - شعبة الموائع المكمنية (PVT)
+  deleteAppDataOnUninstall: false

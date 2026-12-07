@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { openDatabase } from './db/connection.ts';
+import { getAppliedMigrationsCount, runMigrations } from './db/migrator.ts';
+import { FileLogger } from './logger.ts';
+import { resolveDataPaths } from './paths.ts';
+import {
+  hashPassword,
+  resolveConfinedPath,
+  validateLogoUpload,
+  validatePasswordStrength,
+  verifyPassword,
+} from './security.ts';
+import { queryAuditLogs } from './services/auditService.ts';
+import {
+  authorizedAdminReset,
+  getBootStatus,
+  lockCurrentSession,
+  loginWithCredentials,
+  performFirstRunSetup,
+  unlockCurrentSession,
+} from './services/authService.ts';
+import {
+  createLookupValue,
+  listLookups,
+  softDeleteLookupValue,
+} from './services/lookupsService.ts';
+import {
+  listRecycleBinItems,
+  purgeRecycleBinItem,
+  restoreRecycleBinItem,
+} from './services/recycleBinService.ts';
+import { updateSystemSettings } from './services/settingsService.ts';
+import {
+  createUser,
+  setUserPermissionOverrides,
+  updateRolePermissions,
+} from './services/usersService.ts';
+import { AppServiceError } from './types.ts';
+
+function createTempSandbox() {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-test-'));
+  const paths = resolveDataPaths(tempDir);
+  const logger = new FileLogger(paths.dataDir);
+  const db = openDatabase(paths.dbPath);
+  runMigrations(db, logger);
+  return { tempDir, paths, logger, db };
+}
+
+test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', () => {
+  const hashed = hashPassword('OilGas2026');
+  assert.equal(hashed.startsWith('scrypt$'), true);
+  assert.equal(verifyPassword('OilGas2026', hashed), true);
+  assert.equal(verifyPassword('WrongPass1', hashed), false);
+
+  assert.throws(() => validatePasswordStrength('12345'), AppServiceError);
+  assert.throws(() => validatePasswordStrength('onlyletters'), AppServiceError);
+  assert.doesNotThrow(() => validatePasswordStrength('PvtLab2026'));
+
+  const baseDir = path.resolve('/tmp/pvt-attachments');
+  assert.throws(
+    () => resolveConfinedPath(baseDir, '../etc/passwd'),
+    AppServiceError
+  );
+  const safe = resolveConfinedPath(baseDir, 'logo.png');
+  assert.equal(safe.startsWith(baseDir + path.sep), true);
+
+  // Valid PNG header bytes
+  const pngHeader = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
+  ]).toString('base64');
+  const validated = validateLogoUpload('crest.png', 'image/png', pngHeader);
+  assert.equal(validated.extension, '.png');
+
+  // Fake PNG extension with non-PNG payload must be rejected
+  assert.throws(
+    () =>
+      validateLogoUpload(
+        'fake.png',
+        'image/png',
+        Buffer.from('<script>alert(1)</script>').toString('base64')
+      ),
+    AppServiceError
+  );
+});
+
+test('SQLite migrations are idempotent and start with zero users for First-Run Setup', () => {
+  const { tempDir, paths, db } = createTempSandbox();
+  try {
+    assert.equal(getAppliedMigrationsCount(db), 6);
+    assert.equal(runMigrations(db), 0); // Second run applies 0
+
+    const boot = getBootStatus(db, paths);
+    assert.equal(boot.needsFirstRunSetup, true);
+
+    // First-run setup creates the first Manager and blocks subsequent setup calls
+    const managerSession = performFirstRunSetup(db, {
+      username: 'pvt_admin',
+      password: 'StrongPassword99',
+      confirmPassword: 'StrongPassword99',
+      fullName: 'المهندس مهند كريم',
+      divisionName: 'شعبة الموائع المكمنية (PVT)',
+    });
+
+    assert.equal(managerSession.user.role_code, 'manager');
+    assert.equal(getBootStatus(db, paths).needsFirstRunSetup, false);
+
+    assert.throws(
+      () =>
+        performFirstRunSetup(db, {
+          username: 'second_admin',
+          password: 'StrongPassword99',
+          confirmPassword: 'StrongPassword99',
+          fullName: 'ثاني',
+          divisionName: 'شعبة',
+        }),
+      AppServiceError
+    );
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock, and audit logs', () => {
+  const { tempDir, paths, db } = createTempSandbox();
+  try {
+    const managerSession = performFirstRunSetup(db, {
+      username: 'boss_mgr',
+      password: 'ManagerPass2026',
+      confirmPassword: 'ManagerPass2026',
+      fullName: 'مدير الشعبة',
+      divisionName: 'شعبة الموائع المكمنية',
+    });
+
+    // Manager creates Engineer & Viewer
+    const engineer = createUser(db, managerSession.token, {
+      username: 'eng_ali',
+      password: 'Engineer2026',
+      full_name: 'علي حسن',
+      role_code: 'engineer',
+      division_name: 'شعبة الموائع المكمنية',
+      job_title: 'مهندس فحوصات',
+    });
+
+    const engineerSession = loginWithCredentials(db, 'eng_ali', 'Engineer2026');
+    assert.equal(engineerSession.user.role_code, 'engineer');
+
+    // Engineer is blocked at backend/IPC layer from Manager-only actions
+    assert.throws(
+      () =>
+        createUser(db, engineerSession.token, {
+          username: 'unauth_user',
+          password: 'Password123',
+          full_name: 'غير مصرح',
+          role_code: 'viewer',
+          division_name: 'شعبة',
+          job_title: 'مراقب',
+        }),
+      (err: unknown) => err instanceof AppServiceError && err.statusCode === 403
+    );
+
+    assert.throws(
+      () =>
+        updateSystemSettings(db, paths, engineerSession.token, {
+          organization_name: 'تعديل غير مصرح',
+          division_name: 'شعبة',
+          report_header_subtitle: 'ترويسة',
+          auto_lock_minutes: 10,
+        }),
+      (err: unknown) => err instanceof AppServiceError && err.statusCode === 403
+    );
+
+    // Grant Engineer temporary audit.view override, verify it works, then revoke
+    setUserPermissionOverrides(db, managerSession.token, engineer.id, [
+      { permission_code: 'audit.view', effect: 'grant' },
+    ]);
+    const reAuthEng = loginWithCredentials(db, 'eng_ali', 'Engineer2026');
+    assert.equal(reAuthEng.permissions.includes('audit.view'), true);
+
+    // Manager cannot lock themselves out of core admin permissions
+    updateRolePermissions(db, managerSession.token, 'manager', ['dashboard.view']);
+    const refreshedMgr = loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
+    assert.equal(refreshedMgr.permissions.includes('roles.manage'), true);
+    assert.equal(refreshedMgr.permissions.includes('settings.manage'), true);
+
+    // Restore full permissions for subsequent manager test flows
+    updateRolePermissions(db, refreshedMgr.token, 'manager', [
+      'dashboard.view',
+      'users.view',
+      'users.create',
+      'users.update',
+      'users.delete',
+      'roles.view',
+      'roles.manage',
+      'lookups.view',
+      'lookups.create',
+      'lookups.update',
+      'lookups.delete',
+      'audit.view',
+      'recycle_bin.view',
+      'recycle_bin.restore',
+      'recycle_bin.purge',
+      'settings.view',
+      'settings.manage',
+    ]);
+    const fullMgr = loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
+
+    // Lookup create -> soft delete -> recycle bin restore -> soft delete -> permanent purge
+    const createdLookup = createLookupValue(db, fullMgr.token, {
+      category: 'reservoir_formations',
+      code: 'SADI',
+      label_ar: 'تكوين السعدي',
+      label_en: 'Sadi Formation',
+      sort_order: 99,
+      is_active: true,
+    });
+    softDeleteLookupValue(db, refreshedMgr.token, createdLookup.id);
+
+    const activeLookupsAfterDelete = listLookups(db, refreshedMgr.token, {
+      category: 'reservoir_formations',
+    });
+    assert.equal(
+      activeLookupsAfterDelete.items.some((i) => i.code === 'SADI'),
+      false
+    );
+
+    const bin = listRecycleBinItems(db, refreshedMgr.token);
+    assert.equal(bin.length, 1);
+    assert.equal(bin[0].entity_type, 'lookup_value');
+
+    restoreRecycleBinItem(db, refreshedMgr.token, 'lookup_value', createdLookup.id);
+    assert.equal(listRecycleBinItems(db, refreshedMgr.token).length, 0);
+
+    softDeleteLookupValue(db, refreshedMgr.token, createdLookup.id);
+    purgeRecycleBinItem(db, refreshedMgr.token, 'lookup_value', createdLookup.id);
+    assert.equal(listRecycleBinItems(db, refreshedMgr.token).length, 0);
+
+    // Auto-lock & unlock flow
+    lockCurrentSession(db, refreshedMgr.token);
+    assert.throws(
+      () => listRecycleBinItems(db, refreshedMgr.token),
+      (err: unknown) => err instanceof AppServiceError && err.statusCode === 423
+    );
+    assert.throws(
+      () => unlockCurrentSession(db, refreshedMgr.token, 'WrongPassword1'),
+      AppServiceError
+    );
+    const unlocked = unlockCurrentSession(db, refreshedMgr.token, 'ManagerPass2026');
+    assert.equal(unlocked.is_locked, false);
+
+    // Audit log recorded all operations
+    const audits = queryAuditLogs(db, { pageSize: 50 });
+    assert.equal(audits.total >= 8, true);
+
+    // Authorized administrative reset
+    authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026');
+    assert.equal(getBootStatus(db, paths).needsFirstRunSetup, true);
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
