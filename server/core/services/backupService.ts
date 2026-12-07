@@ -5,6 +5,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { openDatabase, type SqliteDb } from '../db/connection.ts';
 import { getAppliedMigrationsCount, runMigrations } from '../db/migrator.ts';
+import { validateSafeStorageDirectory } from '../security.ts';
 import type { FileLogger } from '../logger.ts';
 import { resolveDataPaths, type DataPaths } from '../paths.ts';
 import {
@@ -159,7 +160,7 @@ export async function createBackupArchive(
   // A request cannot choose an arbitrary filesystem destination. The only accepted
   // destination is the one configured by the manager through the native directory picker.
   const configuredDir = settings.targetDir
-    ? path.resolve(settings.targetDir)
+    ? validateSafeStorageDirectory(settings.targetDir, 'مجلد النسخ الاحتياطي')
     : path.resolve(paths.backupsDir);
   if (
     options?.targetDir &&
