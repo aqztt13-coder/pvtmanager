@@ -59,3 +59,20 @@
 ## سياسة الحفاظ على البيانات
 
 لا تتضمن التغييرات الحالية ترحيلاً لقاعدة البيانات أو حذف سجلات أو إعادة إنشاء الجداول. لا تنفذ استعادة فعلية على قاعدة الإنتاج أثناء اختبارات CI. قبل اعتماد نسخة التشغيل أنشئ نسخة احتياطية خارج مجلد التطبيق وتحقق من سلامتها، ثم اختبر الاستعادة على نسخة منفصلة.
+
+
+## Hardening follow-up (December 2026)
+
+The follow-up branch adds the following controls:
+
+- First-run setup over the HTTP API is accepted only from a loopback address. Enabling LAN access does not expose administrator bootstrap.
+- Authentication now uses asynchronous scrypt with N=65536, r=8, p=1 and stores the work parameters in the hash string. Existing legacy hashes are verified and upgraded after successful login.
+- Unknown, deleted, disabled and wrong-password login attempts follow the same generic credential error path; missing accounts receive a dummy scrypt verification. API login attempts are keyed by source address and username with progressive delay.
+- Session tokens are stored as SHA-256 digests. Migration 007 converts existing session rows, preserving active clients' raw bearer tokens across the migration. Password, role and account-status changes continue to revoke the affected user's sessions.
+- The HTML print path no longer uses regex sanitization as a security boundary. Electron parses the supplied document inside a script-disabled sandboxed iframe, removes active elements/attributes and external resources, and applies a restrictive CSP before printing.
+- Backup creation accepts only the destination configured by the manager in Settings (chosen through the Electron native directory picker); an arbitrary request-supplied directory is rejected.
+- LAN sample links use per-sample random nonces and HMAC-SHA256 signatures, with constant-time comparison. Tokens are invalidated when LAN sharing is disabled and regenerated into active QR payloads when sharing is enabled.
+- The LAN service can use HTTPS when both `PVT_LAN_TLS_CERT_FILE` and `PVT_LAN_TLS_KEY_FILE` point to a valid certificate/key pair. Without them it still uses HTTP, so it should be restricted to a trusted network or protected by a VPN. The service supports binding to a specific interface using `PVT_LAN_BIND_HOST`.
+- Expired sessions are cleaned during boot-status checks and before a new session is created. Session rows are also removed on credential/role/deactivation changes.
+
+The follow-up CI run is the acceptance gate; the changes are not considered production-ready until the complete test suite and Windows installer job pass.
