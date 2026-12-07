@@ -207,7 +207,6 @@ export function SettingsView({
       setResetModalOpen(false);
       setResetPassword('');
       setResetConfirmation('');
-      setResetConfirmation('');
       showToast('info', 'تمت إعادة التهيئة الإدارية بنجاح');
       await onAdminResetCompleted();
     } catch (err) {
