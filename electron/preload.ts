@@ -15,8 +15,8 @@ contextBridge.exposeInMainWorld('pvtDesktop', {
   unlock: (token: string, password: string) =>
     invokeChannel('auth:unlock', token, password),
   logout: (token: string) => invokeChannel('auth:logout', token),
-  adminReset: (token: string, currentPassword: string) =>
-    invokeChannel('auth:adminReset', token, currentPassword),
+  adminReset: (token: string, currentPassword: string, confirmationPhrase: string) =>
+    invokeChannel('auth:adminReset', token, currentPassword, confirmationPhrase),
 
   dashboardSummary: (token: string) => invokeChannel('dashboard:summary', token),
 
