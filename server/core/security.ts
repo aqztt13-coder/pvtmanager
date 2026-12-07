@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import crypto, { type ScryptOptions } from 'node:crypto';
 import path from 'node:path';
 import { AppServiceError } from './types.ts';
 
@@ -14,7 +14,7 @@ function scryptAsync(
   password: string,
   salt: string,
   keyLength: number,
-  options: crypto.ScryptOptions
+  options: ScryptOptions
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     crypto.scrypt(password, salt, keyLength, options, (error, key) => {
@@ -36,7 +36,7 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   try {
     let salt: string;
     let digestHex: string;
-    let params: crypto.ScryptOptions;
+    let params: ScryptOptions;
     if (parts.length === 6 && parts[0] === 'scrypt') {
       const n = Number(parts[1]);
       const r = Number(parts[2]);
