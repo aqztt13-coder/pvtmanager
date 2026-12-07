@@ -197,6 +197,17 @@ export function escapeLikePattern(raw: string): string {
   return raw.trim().replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
+export function normalizeBoundedInteger(
+  value: unknown,
+  fallback: number,
+  minimum: number,
+  maximum: number
+): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(maximum, Math.max(minimum, Math.floor(numeric)));
+}
+
 export function parsePositiveInt(value: unknown, labelAr = 'المعرف'): number {
   const num =
     typeof value === 'number'
