@@ -134,6 +134,37 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
   }
 });
 
+test('changing the active data directory is blocked until a safe data migration exists', () => {
+  const { tempDir, paths, db } = createTempSandbox();
+  try {
+    const manager = performFirstRunSetup(db, {
+      username: 'data_path_mgr',
+      password: 'DataPathPassword2026',
+      confirmPassword: 'DataPathPassword2026',
+      fullName: 'مدير اختبار مسار البيانات',
+      divisionName: 'شعبة الموائع المكمنية',
+    });
+    const requestedDir = path.join(tempDir, 'new-data-location');
+    assert.throws(
+      () => updateSystemSettings(db, paths, manager.token, {
+        organization_name: 'قسم المختبرات',
+        division_name: 'شعبة الموائع المكمنية',
+        report_header_subtitle: 'ترويسة الاختبار',
+        auto_lock_minutes: 15,
+        data_dir: requestedDir,
+      }),
+      (err: unknown) => err instanceof AppServiceError && err.code === 'DATA_DIR_MIGRATION_REQUIRED'
+    );
+    assert.equal(fs.existsSync(paths.configPointerPath), false);
+    assert.equal(fs.existsSync(path.join(requestedDir, 'pvt_admin.db')), false);
+    const total = (db.prepare('SELECT COUNT(*) AS total FROM users').get() as { total: number }).total;
+    assert.equal(total, 1);
+  } finally {
+    db.close();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock, and audit logs', () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {

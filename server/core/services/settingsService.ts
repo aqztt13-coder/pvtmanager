@@ -5,7 +5,6 @@ import type { SqliteDb } from '../db/connection.ts';
 import type { FileLogger } from '../logger.ts';
 import {
   type DataPaths,
-  saveCustomDataDirPointer,
 } from '../paths.ts';
 import {
   resolveConfinedPath,
@@ -328,28 +327,20 @@ export function updateSystemSettings(
       updated_by = excluded.updated_by
   `);
 
-  let nextDataDir = paths.dataDir;
   if (input.data_dir && input.data_dir.trim() !== '') {
     const candidate = validateSafeStorageDirectory(
       input.data_dir.trim(),
       'مجلد البيانات'
     );
     if (candidate !== paths.dataDir) {
-      // Ensure target directory is writable outside app installation path
-      try {
-        fs.mkdirSync(candidate, { recursive: true });
-        fs.accessSync(candidate, fs.constants.W_OK);
-        saveCustomDataDirPointer(paths.configPointerPath, candidate);
-        nextDataDir = candidate;
-      } catch {
-        throw new AppServiceError(
-          'تعذر الوصول إلى مسار مجلد البيانات المحدد أو الكتابة فيه.',
-          400,
-          'INVALID_DATA_DIR'
-        );
-      }
+      throw new AppServiceError(
+        'تم إيقاف تغيير مسار البيانات مؤقتاً لحماية قاعدة البيانات والمرفقات. يجب تنفيذ نقل موثوق يشمل SQLite والمرفقات وإعادة تشغيل التطبيق قبل تفعيل هذا الخيار.',
+        409,
+        'DATA_DIR_MIGRATION_REQUIRED'
+      );
     }
   }
+  const nextDataDir = paths.dataDir;
 
   const tx = db.transaction(() => {
     upsert.run('company_name', companyName, now, ctx.user.id);

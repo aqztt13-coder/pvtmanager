@@ -159,6 +159,7 @@ function toIpcError(
 
 app.whenReady().then(() => {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const rendererDistDir = path.resolve(__dirname, '../../dist');
   let devOrigin: string | null = null;
   if (devUrl) {
     try {

@@ -411,6 +411,10 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
       base64Data: SAMPLE_PDF_B64,
     });
 
+    const preservedAttachment = path.join(paths.attachmentsDir, 'lab', 'restore-preserved.txt');
+    fs.mkdirSync(path.dirname(preservedAttachment), { recursive: true });
+    fs.writeFileSync(preservedAttachment, 'saved-before-backup', 'utf8');
+
     // 1. Create clean backup archive
     const backup = await createBackupArchive(
       holder.current,
@@ -466,6 +470,9 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
       department: 'شعبة PVT',
     });
 
+    const postBackupAttachment = path.join(paths.attachmentsDir, 'lab', 'post-backup-only.txt');
+    fs.writeFileSync(postBackupAttachment, 'must-not-survive-restore', 'utf8');
+
     // Non-manager cannot restore even with backup.manage
     await assert.rejects(
       () =>
@@ -502,6 +509,11 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
       .prepare(`SELECT COUNT(*) AS cnt FROM employees WHERE employee_code = 'EMP-BKP-01'`)
       .get() as { cnt: number };
     assert.equal(originalStillExists.cnt, 1);
+
+    assert.equal(fs.readFileSync(preservedAttachment, 'utf8'), 'saved-before-backup');
+    assert.equal(fs.existsSync(postBackupAttachment), false);
+    const rollbackFolders = fs.readdirSync(paths.backupsDir).filter((name) => name.startsWith('pre-restore-'));
+    assert.equal(rollbackFolders.length >= 1, true);
   } finally {
     holder.current.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
