@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,17 +10,23 @@ import { FileLogger } from './logger.ts';
 import { resolveDataPaths } from './paths.ts';
 import {
   hashPassword,
+  hashSessionToken,
   isPathWithinDirectory,
+  normalizeBoundedInteger,
   resolveConfinedPath,
   validateLogoUpload,
   validatePasswordStrength,
+  validateSafeStorageDirectory,
+  sanitizeHtmlForOfflinePrint,
   verifyPassword,
+  verifyPasswordOrDummy,
 } from './security.ts';
 import { queryAuditLogs } from './services/auditService.ts';
 import { createLanSampleShareToken, verifyLanSampleShareToken } from './services/lanServerService.ts';
 import {
   authorizedAdminReset,
   getBootStatus,
+  getSessionState,
   lockCurrentSession,
   loginWithCredentials,
   performFirstRunSetup,
@@ -54,21 +61,50 @@ function createTempSandbox() {
 
 test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', async () => {
   const hashed = await hashPassword('OilGas2026');
-  assert.equal(hashed.startsWith('scrypt$'), true);
+  assert.match(hashed, /^scrypt\\$65536\\$8\\$1\\$/);
   assert.equal(await verifyPassword('OilGas2026', hashed), true);
   assert.equal(await verifyPassword('WrongPass1', hashed), false);
+  assert.equal(await verifyPasswordOrDummy('WrongPass1'), false);
+
+  const legacySalt = 'a'.repeat(32);
+  const legacyDigest = crypto.scryptSync('LegacyOil2026', legacySalt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024,
+  }).toString('hex');
+  assert.equal(await verifyPassword('LegacyOil2026', `scrypt${legacySalt}${legacyDigest}`), true);
+  assert.equal(normalizeBoundedInteger(Number.NaN, 15, 5, 100), 15);
+  assert.equal(normalizeBoundedInteger(5000, 15, 5, 100), 100);
+  assert.throws(() => validateSafeStorageDirectory('/etc/cron.d'), AppServiceError);
+  assert.throws(() => validateSafeStorageDirectory(String.raw`\\\\server\\share`), AppServiceError);
+  assert.throws(() => sanitizeHtmlForOfflinePrint('<script>alert(1)</script>'), AppServiceError);
 
   assert.throws(() => validatePasswordStrength('12345'), AppServiceError);
   assert.throws(() => validatePasswordStrength('onlyletters'), AppServiceError);
   assert.doesNotThrow(() => validatePasswordStrength('PvtLab2026'));
 
-  const baseDir = path.resolve('/tmp/pvt-attachments');
-  assert.throws(
-    () => resolveConfinedPath(baseDir, '../etc/passwd'),
-    AppServiceError
-  );
-  const safe = resolveConfinedPath(baseDir, 'logo.png');
-  assert.equal(safe.startsWith(baseDir + path.sep), true);
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-confined-'));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-outside-'));
+  try {
+    assert.throws(
+      () => resolveConfinedPath(baseDir, '../etc/passwd'),
+      AppServiceError
+    );
+    const safe = resolveConfinedPath(baseDir, 'logo.png');
+    assert.equal(safe.startsWith(baseDir + path.sep), true);
+
+    fs.symlinkSync(outsideDir, path.join(baseDir, 'escape-dir'), 'dir');
+    assert.throws(
+      () => resolveConfinedPath(baseDir, path.join('escape-dir', 'private.txt')),
+      AppServiceError
+    );
+    fs.symlinkSync(path.join(outsideDir, 'missing.txt'), path.join(baseDir, 'dangling-link.txt'), 'file');
+    assert.throws(
+      () => resolveConfinedPath(baseDir, 'dangling-link.txt'),
+      AppServiceError
+    );
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
 
   // Valid PNG header bytes
   const pngHeader = Buffer.from([
@@ -132,6 +168,10 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
     });
 
     assert.equal(managerSession.user.role_code, 'manager');
+    const storedSession = db.prepare('SELECT token FROM sessions WHERE user_id = ?')
+      .get(managerSession.user.id) as { token: string };
+    assert.equal(storedSession.token, hashSessionToken(managerSession.token));
+    assert.equal(getSessionState(db, managerSession.token).token, managerSession.token);
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, false);
 
     await assert.rejects(
@@ -359,18 +399,22 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
       () => listRecycleBinItems(db, refreshedMgr.token),
       (err: unknown) => err instanceof AppServiceError && err.statusCode === 423
     );
-    assert.throws(
+    await assert.rejects(
       () => unlockCurrentSession(db, refreshedMgr.token, 'WrongPassword1'),
       AppServiceError
     );
-    const unlocked = unlockCurrentSession(db, refreshedMgr.token, 'ManagerPass2026');
+    const unlocked = await unlockCurrentSession(db, refreshedMgr.token, 'ManagerPass2026');
     assert.equal(unlocked.is_locked, false);
 
     // Audit log recorded all operations
     const audits = queryAuditLogs(db, { pageSize: 50 });
     assert.equal(audits.total >= 8, true);
 
-    // Authorized administrative reset
+    // Administrative reset requires a recent password and explicit confirmation phrase.
+    await assert.rejects(
+      () => authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026', 'WRONG_PHRASE'),
+      AppServiceError
+    );
     await authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026', 'RESET_PVT_SYSTEM');
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, true);
   } finally {
