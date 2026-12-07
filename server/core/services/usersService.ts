@@ -113,7 +113,7 @@ export function listUsers(
   return { items, total: totalRow.total, page, pageSize };
 }
 
-export function createUser(
+export async function createUser(
   db: SqliteDb,
   token: string | undefined,
   input: {
@@ -125,7 +125,7 @@ export function createUser(
     job_title: string;
     is_active?: boolean;
   }
-): UserSummary {
+): Promise<UserSummary> {
   const ctx = assertPermission(db, token, 'users.create');
   const username = validateUsername(input.username ?? '');
   validatePasswordStrength(input.password ?? '');
@@ -157,7 +157,7 @@ export function createUser(
   }
 
   const now = new Date().toISOString();
-  const passwordHash = hashPassword(input.password);
+  const passwordHash = await hashPassword(input.password);
   const isActive = input.is_active === false ? 0 : 1;
 
   const newId = db.transaction(() => {
@@ -206,7 +206,7 @@ export function createUser(
     .get(newId) as UserSummary;
 }
 
-export function updateUser(
+export async function updateUser(
   db: SqliteDb,
   token: string | undefined,
   userId: number,
@@ -218,7 +218,7 @@ export function updateUser(
     is_active: boolean;
     new_password?: string;
   }
-): UserSummary {
+): Promise<UserSummary> {
   const ctx = assertPermission(db, token, 'users.update');
   const existing = db
     .prepare(
@@ -288,7 +288,7 @@ export function updateUser(
   let newHash: string | null = null;
   if (input.new_password && input.new_password.trim() !== '') {
     validatePasswordStrength(input.new_password);
-    newHash = hashPassword(input.new_password);
+    newHash = await hashPassword(input.new_password);
   }
 
   db.transaction(() => {
