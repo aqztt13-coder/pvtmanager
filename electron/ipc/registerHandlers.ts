@@ -342,8 +342,8 @@ export function registerIpcHandlers(
   );
   ipcMain.handle(
     'auth:adminReset',
-    wrapHandler(logger, 'auth:adminReset', (token: string, currentPassword: string) =>
-      authorizedAdminReset(getDb(), token, currentPassword)
+    wrapHandler(logger, 'auth:adminReset', (token: string, currentPassword: string, confirmationPhrase: string) =>
+      authorizedAdminReset(getDb(), token, currentPassword, confirmationPhrase)
     )
   );
 
