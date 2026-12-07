@@ -6,6 +6,9 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Electron loads the packaged renderer through file://, so assets must be
+    // resolved relative to dist/index.html rather than from the filesystem root.
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
