@@ -1,6 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../server/core/db/connection.ts';
 import { runMigrations } from '../server/core/db/migrator.ts';
@@ -92,42 +91,36 @@ function createMainWindow(): void {
   });
 }
 
-async function renderHtmlWithHiddenWindow<T>(
-  html: string,
-  action: (win: BrowserWindow) => Promise<T>
-): Promise<T> {
-  if (typeof html !== 'string' || Buffer.byteLength(html, 'utf8') > 10 * 1024 * 1024) {
-    throw new AppServiceError('محتوى الطباعة غير صالح أو يتجاوز الحجم المسموح.', 400, 'INVALID_PRINT_HTML');
-  }
+function sandboxHtmlDocument(rawHtml: string): Promise<boolean> {
+  const documentRef = (globalThis as unknown as { document: any }).document;
+  const source = documentRef.createElement('iframe');
+  source.setAttribute('title', 'isolated print source');
+  source.setAttribute('sandbox', 'allow-same-origin');
+  source.style.display = 'none';
+  documentRef.body.appendChild(source);
 
-  const nonce = crypto.randomBytes(18).toString('base64');
-  // JSON-encode and neutralize '<' so attacker content cannot terminate the trusted script.
-  const safeHtmlJson = JSON.stringify(html).replace(/</g, '\\u003c');
-  const hostHtml = `<!doctype html>
-<html lang="ar"><head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none';">
-</head><body>
-<iframe id="pvt-source" title="isolated print source" sandbox="allow-same-origin"></iframe>
-<script nonce="${nonce}">
-(() => {
-  const rawHtml = ${safeHtmlJson};
-  const source = document.getElementById('pvt-source');
-  window.__pvtSanitizedReady = new Promise((resolve, reject) => {
+  const ready = new Promise<boolean>((resolve, reject) => {
     source.addEventListener('load', () => {
       try {
         const doc = source.contentDocument;
-        if (!doc || !doc.documentElement) throw new Error('Unable to parse print document');
+        if (!doc || !doc.documentElement) {
+          throw new Error('Unable to parse print document');
+        }
 
-        const blocked = 'script,iframe,frame,frameset,object,embed,applet,base,link,meta[http-equiv]:not([http-equiv="Content-Security-Policy"]),form,input,button,select,textarea,video,audio,source,track';
-        doc.querySelectorAll(blocked).forEach((node) => node.remove());
+        const blocked =
+          'script,iframe,frame,frameset,object,embed,applet,base,link,form,input,button,select,textarea,video,audio,source,track,meta[http-equiv]:not([http-equiv="Content-Security-Policy"])';
+        doc.querySelectorAll(blocked).forEach((node: any) => node.remove());
 
-        doc.querySelectorAll('*').forEach((element) => {
-          [...element.attributes].forEach((attribute) => {
+        doc.querySelectorAll('*').forEach((element: any) => {
+          [...element.attributes].forEach((attribute: any) => {
             const name = attribute.name.toLowerCase();
             const value = attribute.value.trim();
             const lower = value.toLowerCase();
-            if (name.startsWith('on') || ['srcdoc','srcset','action','formaction','poster','xlink:href'].includes(name)) {
+
+            if (
+              name.startsWith('on') ||
+              ['srcdoc', 'srcset', 'action', 'formaction', 'poster', 'xlink:href'].includes(name)
+            ) {
               element.removeAttribute(attribute.name);
               return;
             }
@@ -136,23 +129,25 @@ async function renderHtmlWithHiddenWindow<T>(
               return;
             }
             if (name === 'src') {
-              if (element.tagName.toLowerCase() !== 'img' || !lower.startsWith('data:image/')) {
+              if (
+                element.tagName.toLowerCase() !== 'img' ||
+                !lower.startsWith('data:image/')
+              ) {
                 element.removeAttribute(attribute.name);
               }
               return;
             }
-            if (name === 'style' && /(url\\s*\\(|expression\\s*\\(|javascript:|behavior\\s*:|-moz-binding)/i.test(value)) {
+            if (
+              name === 'style' &&
+              /(url|expression|javascript:|behavior:|-moz-binding)/i.test(value)
+            ) {
               element.removeAttribute(attribute.name);
             }
           });
         });
 
-        doc.querySelectorAll('style').forEach((style) => {
-          style.textContent = (style.textContent || '')
-            .replace(/@import[^;]+;?/gi, '')
-            .replace(/url\\(([^)]*)\\)/gi, (_match, rawUrl) =>
-              /^\\s*['"]?data:(?:image|font)\\//i.test(rawUrl) ? 'url(' + rawUrl + ')' : 'none'
-            );
+        doc.querySelectorAll('style').forEach((style: any) => {
+          style.textContent = (style.textContent || '').replace(/@import[^;]+;?/gi, '');
         });
 
         let head = doc.head;
@@ -160,25 +155,50 @@ async function renderHtmlWithHiddenWindow<T>(
           head = doc.createElement('head');
           doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
         }
-        doc.querySelectorAll('meta[http-equiv="Content-Security-Policy"]').forEach((node) => node.remove());
+        doc
+          .querySelectorAll('meta[http-equiv="Content-Security-Policy"]')
+          .forEach((node: any) => node.remove());
         const policy = doc.createElement('meta');
         policy.setAttribute('http-equiv', 'Content-Security-Policy');
-        policy.setAttribute('content', "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';");
+        policy.setAttribute(
+          'content',
+          "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';"
+        );
         head.insertBefore(policy, head.firstChild);
 
-        const cleanRoot = document.importNode(doc.documentElement, true);
-        document.replaceChild(cleanRoot, document.documentElement);
+        const cleanRoot = documentRef.importNode(doc.documentElement, true);
+        documentRef.replaceChild(cleanRoot, documentRef.documentElement);
         resolve(true);
       } catch (error) {
         reject(error);
       }
     }, { once: true });
 
-    // CSP is placed before all user content. The iframe has no script permission.
-    source.srcdoc = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; object-src \'none\'; base-uri \'none\'; form-action \'none\';">' + rawHtml;
+    const sourcePrefix =
+      "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" " +
+      "content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+      "img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';\">";
+    source.srcdoc = sourcePrefix + rawHtml;
   });
-})();
-</script></body></html>`;
+
+  return ready;
+}
+
+async function renderHtmlWithHiddenWindow<T>(
+  html: string,
+  action: (win: BrowserWindow) => Promise<T>
+): Promise<T> {
+  if (typeof html !== 'string' || Buffer.byteLength(html, 'utf8') > 10 * 1024 * 1024) {
+    throw new AppServiceError('محتوى الطباعة غير صالح أو يتجاوز الحجم المسموح.', 400, 'INVALID_PRINT_HTML');
+  }
+
+  // The document itself has no executable script; sanitization is injected by the trusted Electron host.
+  const hostHtml = [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \\'none\\'; script-src \\'none\\'; style-src \\'unsafe-inline\\'; img-src data:; font-src data:; frame-src \\'self\\' data: blob:; object-src \\'none\\'; base-uri \\'none\\'; form-action \\'none\\';">',
+    '</head><body></body></html>',
+  ].join('');
 
   const printWin = new BrowserWindow({
     show: false,
@@ -201,9 +221,12 @@ async function renderHtmlWithHiddenWindow<T>(
 
   try {
     await printWin.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(hostHtml)}`
+      'data:text/html;charset=utf-8,' + encodeURIComponent(hostHtml)
     );
-    await printWin.webContents.executeJavaScript('window.__pvtSanitizedReady', true);
+    const safeHtmlJson = JSON.stringify(html).replace(/</g, '\\u003c');
+    const sanitizerScript =
+      '(' + sandboxHtmlDocument.toString() + ')(' + safeHtmlJson + ')';
+    await printWin.webContents.executeJavaScript(sanitizerScript, true);
     return await action(printWin);
   } finally {
     if (!printWin.isDestroyed()) {
