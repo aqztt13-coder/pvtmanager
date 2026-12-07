@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import type { SqliteDb } from '../db/connection.ts';
@@ -30,6 +31,79 @@ export function buildLanBaseUrls(port: number): string[] {
     urls.push(`http://127.0.0.1:${port}`);
   }
   return urls;
+}
+
+function writeLanShareSecret(db: SqliteDb, secret: string): void {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO system_settings (key, value, updated_at, updated_by)
+    VALUES ('lan_share_secret', ?, ?, NULL)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value,
+      updated_at = excluded.updated_at, updated_by = NULL
+  `).run(secret, now);
+}
+
+function getLanShareSecret(db: SqliteDb): string {
+  const row = db.prepare(`SELECT value FROM system_settings WHERE key = 'lan_share_secret'`)
+    .get() as { value: string } | undefined;
+  if (row && /^[a-f0-9]{64}$/i.test(row.value)) return row.value;
+  const secret = crypto.randomBytes(32).toString('hex');
+  writeLanShareSecret(db, secret);
+  return secret;
+}
+
+function signLanSampleNumber(secret: string, sampleNumber: string): string {
+  return crypto.createHmac('sha256', secret).update(sampleNumber, 'utf8').digest('hex');
+}
+
+export function createLanSampleShareToken(db: SqliteDb, sampleNumber: string): string {
+  return signLanSampleNumber(getLanShareSecret(db), sampleNumber);
+}
+
+export function verifyLanSampleShareToken(db: SqliteDb, sampleNumber: string, suppliedToken: unknown): boolean {
+  if (typeof suppliedToken !== 'string' || !/^[a-f0-9]{64}$/i.test(suppliedToken)) return false;
+  const expected = Buffer.from(createLanSampleShareToken(db, sampleNumber), 'hex');
+  const supplied = Buffer.from(suppliedToken, 'hex');
+  return supplied.length === expected.length && crypto.timingSafeEqual(expected, supplied);
+}
+
+export function buildLanSampleShareUrl(db: SqliteDb, baseUrl: string, sampleNumber: string): string {
+  const token = createLanSampleShareToken(db, sampleNumber);
+  return baseUrl + '/lan/sample/' + encodeURIComponent(sampleNumber) + '?sig=' + token;
+}
+
+function rotateLanShareSecret(db: SqliteDb): void {
+  writeLanShareSecret(db, crypto.randomBytes(32).toString('hex'));
+}
+
+function refreshStoredSampleQrLinks(db: SqliteDb, port: number | null): void {
+  const rows = db.prepare(`
+    SELECT id, sample_number, qr_payload_json FROM samples
+    WHERE qr_enabled = 1 AND deleted_at IS NULL
+      AND qr_payload_json IS NOT NULL AND qr_payload_json != ''
+  `).all() as Array<{ id: number; sample_number: string; qr_payload_json: string }>;
+  const baseUrl = port === null ? null : buildLanBaseUrls(port)[0];
+  const secret = baseUrl ? getLanShareSecret(db) : null;
+  const update = db.prepare(`UPDATE samples SET qr_payload_json = ? WHERE id = ?`);
+
+  db.transaction(() => {
+    for (const row of rows) {
+      try {
+        const payload = JSON.parse(row.qr_payload_json) as Record<string, unknown>;
+        if (!payload || payload.sys !== 'PVT-LAB-IRAQ' || payload.sample_number !== row.sample_number) continue;
+        if (baseUrl && secret) {
+          payload.lan_pdf_url = baseUrl + '/lan/sample/' + encodeURIComponent(row.sample_number) +
+            '?sig=' + signLanSampleNumber(secret, row.sample_number);
+        } else {
+          delete payload.lan_pdf_url;
+        }
+        const next = JSON.stringify(payload);
+        if (next !== row.qr_payload_json) update.run(next, row.id);
+      } catch {
+        // Leave malformed legacy QR payloads untouched.
+      }
+    }
+  })();
 }
 
 function escapeHtml(raw: unknown): string {
@@ -113,6 +187,7 @@ export function renderSampleLanHtml(
   const { sample, custody } = getSampleByNumberForLan(db, sampleNumber);
   const branding = getPublicBranding(db, paths);
   const encodedNum = encodeURIComponent(sample.sample_number);
+  const shareToken = createLanSampleShareToken(db, sample.sample_number);
 
   const custodyRows =
     custody.length > 0
@@ -263,7 +338,7 @@ export function renderSampleLanHtml(
       </div>
       <div class="actions">
         <button class="btn btn-primary" onclick="window.print()">طباعة / حفظ كـ PDF</button>
-        <a class="btn" href="/lan/sample/${encodedNum}/pdf">تنزيل ملف PDF</a>
+        <a class="btn" href="/lan/sample/${encodedNum}/pdf?sig=${shareToken}">تنزيل ملف PDF</a>
       </div>
     </div>
 
@@ -445,9 +520,13 @@ export function syncLanServerWithSettings(
       : 4872;
 
   if (!enabled) {
+    rotateLanShareSecret(db);
+    refreshStoredSampleQrLinks(db, null);
     stopLanServer(logger);
     return;
   }
+
+  refreshStoredSampleQrLinks(db, targetPort);
 
   if (lanServer && activeLanPort === targetPort) {
     return;
@@ -461,6 +540,11 @@ export function syncLanServerWithSettings(
       const pdfMatch = reqUrl.pathname.match(/^\/lan\/sample\/([^/]+)\/pdf$/i);
       if (pdfMatch && pdfMatch[1]) {
         const sampleNum = decodeURIComponent(pdfMatch[1]);
+        if (!verifyLanSampleShareToken(db, sampleNum, reqUrl.searchParams.get('sig'))) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end('رابط مشاركة العينة غير صالح أو تم إلغاؤه.');
+          return;
+        }
         const pdf = generateSamplePdfBuffer(db, paths, sampleNum);
         res.writeHead(200, {
           'Content-Type': 'application/pdf',
@@ -474,6 +558,11 @@ export function syncLanServerWithSettings(
       const htmlMatch = reqUrl.pathname.match(/^\/lan\/sample\/([^/]+)\/?$/i);
       if (htmlMatch && htmlMatch[1]) {
         const sampleNum = decodeURIComponent(htmlMatch[1]);
+        if (!verifyLanSampleShareToken(db, sampleNum, reqUrl.searchParams.get('sig'))) {
+          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end('رابط مشاركة العينة غير صالح أو تم إلغاؤه.');
+          return;
+        }
         const html = renderSampleLanHtml(db, paths, sampleNum);
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',

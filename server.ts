@@ -106,6 +106,7 @@ import {
   generateSamplePdfBuffer,
   renderSampleLanHtml,
   syncLanServerWithSettings,
+  verifyLanSampleShareToken,
 } from './server/core/services/lanServerService.ts';
 import {
   createLookupValue,
@@ -1617,6 +1618,9 @@ function assertLanPreviewEnabled(): void {
 app.get('/lan/sample/:sampleNumber/pdf', (req, res) => {
   try {
     assertLanPreviewEnabled();
+    if (!verifyLanSampleShareToken(getDb(), req.params.sampleNumber, req.query.sig)) {
+      throw new AppServiceError('رابط مشاركة العينة غير صالح أو تم إلغاؤه.', 403, 'LAN_SHARE_FORBIDDEN');
+    }
     const pdf = generateSamplePdfBuffer(getDb(), paths, req.params.sampleNumber);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -1637,6 +1641,9 @@ app.get('/lan/sample/:sampleNumber/pdf', (req, res) => {
 app.get('/lan/sample/:sampleNumber', (req, res) => {
   try {
     assertLanPreviewEnabled();
+    if (!verifyLanSampleShareToken(getDb(), req.params.sampleNumber, req.query.sig)) {
+      throw new AppServiceError('رابط مشاركة العينة غير صالح أو تم إلغاؤه.', 403, 'LAN_SHARE_FORBIDDEN');
+    }
     const html = renderSampleLanHtml(getDb(), paths, req.params.sampleNumber);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('X-Frame-Options', 'DENY');
