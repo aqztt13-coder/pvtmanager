@@ -143,7 +143,8 @@ interface ElectronPvtBridge {
   logout: (token: string) => Promise<IpcEnvelope<void>>;
   adminReset: (
     token: string,
-    currentPassword: string
+    currentPassword: string,
+    confirmationPhrase: string
   ) => Promise<IpcEnvelope<void>>;
   dashboardSummary: (token: string) => Promise<IpcEnvelope<DashboardSummary>>;
   usersList: (
@@ -1063,15 +1064,15 @@ export const pvtApi = {
     }
   },
 
-  async adminReset(currentPassword: string): Promise<void> {
+  async adminReset(currentPassword: string, confirmationPhrase: string): Promise<void> {
     const token = getSessionToken() ?? '';
     const bridge = getElectronBridge();
     if (bridge) {
-      unwrapIpc(await bridge.adminReset(token, currentPassword));
+      unwrapIpc(await bridge.adminReset(token, currentPassword, confirmationPhrase));
     } else {
       await httpRequest('/auth/admin-reset', {
         method: 'POST',
-        body: JSON.stringify({ currentPassword }),
+        body: JSON.stringify({ currentPassword, confirmationPhrase }),
       });
     }
     setSessionToken(null);

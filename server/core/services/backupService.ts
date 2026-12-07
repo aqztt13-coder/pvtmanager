@@ -5,6 +5,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import { openDatabase, type SqliteDb } from '../db/connection.ts';
 import { getAppliedMigrationsCount, runMigrations } from '../db/migrator.ts';
+import { validateSafeStorageDirectory } from '../security.ts';
 import type { FileLogger } from '../logger.ts';
 import { resolveDataPaths, type DataPaths } from '../paths.ts';
 import {
@@ -156,12 +157,23 @@ export async function createBackupArchive(
 
   const backupType = options?.backupType === 'auto' ? 'auto' : 'manual';
   const settings = readBackupSettings(db);
-  const chosenDir =
-    options?.targetDir && options.targetDir.trim() !== ''
-      ? path.resolve(options.targetDir.trim())
-      : backupType === 'auto' && settings.targetDir
-        ? path.resolve(settings.targetDir)
-        : paths.backupsDir;
+  // A request cannot choose an arbitrary filesystem destination. The only accepted
+  // destination is the one configured by the manager through the native directory picker.
+  const configuredDir = settings.targetDir
+    ? validateSafeStorageDirectory(settings.targetDir, 'مجلد النسخ الاحتياطي')
+    : path.resolve(paths.backupsDir);
+  if (
+    options?.targetDir &&
+    options.targetDir.trim() !== '' &&
+    path.resolve(options.targetDir.trim()) !== configuredDir
+  ) {
+    throw new AppServiceError(
+      'وجهة النسخ الاحتياطي يجب أن تكون محددة مسبقاً من إعدادات النظام.',
+      403,
+      'BACKUP_TARGET_NOT_ALLOWED'
+    );
+  }
+  const chosenDir = configuredDir;
 
   try {
     fs.mkdirSync(chosenDir, { recursive: true });

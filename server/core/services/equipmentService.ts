@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { SqliteDb } from '../db/connection.ts';
 import type { DataPaths } from '../paths.ts';
 import {
+  normalizeBoundedInteger,
   resolveConfinedPath,
   validateLabAttachmentUpload,
   validateNonEmptyText,
@@ -133,8 +134,8 @@ export function listEquipment(
 ): PaginatedResult<EquipmentRecord> {
   assertPermission(db, token, 'equipment.view');
 
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(200, Math.max(5, Math.floor(params.pageSize ?? 25)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 25, 5, 200);
   const offset = (page - 1) * pageSize;
 
   const where: string[] = ['eq.deleted_at IS NULL'];

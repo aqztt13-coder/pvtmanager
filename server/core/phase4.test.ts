@@ -87,12 +87,12 @@ function createTempSandbox() {
   return { tempDir, paths, logger, db };
 }
 
-test('Phase 4 migration 005 starts clean, seeds operation_types, and validates JPEG-to-PDF & OLE2 magic bytes', () => {
+test('Phase 4 migration 005 starts clean, seeds operation_types, and validates JPEG-to-PDF & OLE2 magic bytes', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    assert.equal(getAppliedMigrationsCount(db), 6);
+    assert.equal(getAppliedMigrationsCount(db), 7);
 
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'phase4_mgr',
       password: 'ManagerPassword2026',
       confirmPassword: 'ManagerPassword2026',
@@ -155,10 +155,10 @@ test('Phase 4 migration 005 starts clean, seeds operation_types, and validates J
   }
 });
 
-test('Phase 4 end-to-end: Correspondence, WIA upload, Archive, Operations, Meetings/Tasks, Safety, RBAC & Recycle Bin', () => {
+test('Phase 4 end-to-end: Correspondence, WIA upload, Archive, Operations, Meetings/Tasks, Safety, RBAC & Recycle Bin', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    const mgr = performFirstRunSetup(db, {
+    const mgr = await performFirstRunSetup(db, {
       username: 'pvt_mgr4',
       password: 'ManagerPassword2026',
       confirmPassword: 'ManagerPassword2026',
@@ -166,7 +166,7 @@ test('Phase 4 end-to-end: Correspondence, WIA upload, Archive, Operations, Meeti
       divisionName: 'شعبة الموائع المكمنية',
     });
 
-    createUser(db, mgr.token, {
+    await createUser(db, mgr.token, {
       username: 'viewer4',
       password: 'ViewerPassword2026',
       full_name: 'مراقب تقارير',
@@ -174,7 +174,7 @@ test('Phase 4 end-to-end: Correspondence, WIA upload, Archive, Operations, Meeti
       division_name: 'شعبة الموائع المكمنية',
       job_title: 'مراقب',
     });
-    const viewer = loginWithCredentials(db, 'viewer4', 'ViewerPassword2026');
+    const viewer = await loginWithCredentials(db, 'viewer4', 'ViewerPassword2026');
 
     const emp = createEmployee(db, mgr.token, {
       employee_code: 'EMP-401',

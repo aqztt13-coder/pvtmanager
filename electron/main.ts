@@ -5,7 +5,7 @@ import { openDatabase } from '../server/core/db/connection.ts';
 import { runMigrations } from '../server/core/db/migrator.ts';
 import { FileLogger } from '../server/core/logger.ts';
 import { resolveDataPaths } from '../server/core/paths.ts';
-import { isPathWithinDirectory, sanitizeHtmlForOfflinePrint } from '../server/core/security.ts';
+import { isPathWithinDirectory } from '../server/core/security.ts';
 import {
   stopBackupScheduler,
   syncBackupScheduler,
@@ -91,11 +91,115 @@ function createMainWindow(): void {
   });
 }
 
+function sandboxHtmlDocument(rawHtml: string): Promise<boolean> {
+  const documentRef = (globalThis as unknown as { document: any }).document;
+  const source = documentRef.createElement('iframe');
+  source.setAttribute('title', 'isolated print source');
+  source.setAttribute('sandbox', 'allow-same-origin');
+  source.style.display = 'none';
+  documentRef.body.appendChild(source);
+
+  const ready = new Promise<boolean>((resolve, reject) => {
+    source.addEventListener('load', () => {
+      try {
+        const doc = source.contentDocument;
+        if (!doc || !doc.documentElement) {
+          throw new Error('Unable to parse print document');
+        }
+
+        const blocked =
+          'script,iframe,frame,frameset,object,embed,applet,base,link,form,input,button,select,textarea,video,audio,source,track,meta[http-equiv]:not([http-equiv="Content-Security-Policy"])';
+        doc.querySelectorAll(blocked).forEach((node: any) => node.remove());
+
+        doc.querySelectorAll('*').forEach((element: any) => {
+          [...element.attributes].forEach((attribute: any) => {
+            const name = attribute.name.toLowerCase();
+            const value = attribute.value.trim();
+            const lower = value.toLowerCase();
+
+            if (
+              name.startsWith('on') ||
+              ['srcdoc', 'srcset', 'action', 'formaction', 'poster', 'xlink:href'].includes(name)
+            ) {
+              element.removeAttribute(attribute.name);
+              return;
+            }
+            if (name === 'href') {
+              if (!value.startsWith('#')) element.removeAttribute(attribute.name);
+              return;
+            }
+            if (name === 'src') {
+              if (
+                element.tagName.toLowerCase() !== 'img' ||
+                !lower.startsWith('data:image/')
+              ) {
+                element.removeAttribute(attribute.name);
+              }
+              return;
+            }
+            if (
+              name === 'style' &&
+              /(url|expression|javascript:|behavior:|-moz-binding)/i.test(value)
+            ) {
+              element.removeAttribute(attribute.name);
+            }
+          });
+        });
+
+        doc.querySelectorAll('style').forEach((style: any) => {
+          style.textContent = (style.textContent || '').replace(/@import[^;]+;?/gi, '');
+        });
+
+        let head = doc.head;
+        if (!head) {
+          head = doc.createElement('head');
+          doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
+        }
+        doc
+          .querySelectorAll('meta[http-equiv="Content-Security-Policy"]')
+          .forEach((node: any) => node.remove());
+        const policy = doc.createElement('meta');
+        policy.setAttribute('http-equiv', 'Content-Security-Policy');
+        policy.setAttribute(
+          'content',
+          "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';"
+        );
+        head.insertBefore(policy, head.firstChild);
+
+        const cleanRoot = documentRef.importNode(doc.documentElement, true);
+        documentRef.replaceChild(cleanRoot, documentRef.documentElement);
+        resolve(true);
+      } catch (error) {
+        reject(error);
+      }
+    }, { once: true });
+
+    const sourcePrefix =
+      "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" " +
+      "content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; " +
+      "img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';\">";
+    source.srcdoc = sourcePrefix + rawHtml;
+  });
+
+  return ready;
+}
+
 async function renderHtmlWithHiddenWindow<T>(
   html: string,
   action: (win: BrowserWindow) => Promise<T>
 ): Promise<T> {
-  const sanitizedHtml = sanitizeHtmlForOfflinePrint(html);
+  if (typeof html !== 'string' || Buffer.byteLength(html, 'utf8') > 10 * 1024 * 1024) {
+    throw new AppServiceError('محتوى الطباعة غير صالح أو يتجاوز الحجم المسموح.', 400, 'INVALID_PRINT_HTML');
+  }
+
+  // The document itself has no executable script; sanitization is injected by the trusted Electron host.
+  const hostHtml = [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none';">`,
+    '</head><body></body></html>',
+  ].join('');
+
   const printWin = new BrowserWindow({
     show: false,
     width: 1200,
@@ -112,15 +216,17 @@ async function renderHtmlWithHiddenWindow<T>(
 
   printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   printWin.webContents.on('will-navigate', (event, url) => {
-    if (!url.startsWith('data:text/html')) {
-      event.preventDefault();
-    }
+    if (!url.startsWith('data:text/html')) event.preventDefault();
   });
 
   try {
     await printWin.loadURL(
-      `data:text/html;charset=utf-8,${encodeURIComponent(sanitizedHtml)}`
+      'data:text/html;charset=utf-8,' + encodeURIComponent(hostHtml)
     );
+    const safeHtmlJson = JSON.stringify(html).replace(/</g, '\\u003c');
+    const sanitizerScript =
+      '(' + sandboxHtmlDocument.toString() + ')(' + safeHtmlJson + ')';
+    await printWin.webContents.executeJavaScript(sanitizerScript, true);
     return await action(printWin);
   } finally {
     if (!printWin.isDestroyed()) {
@@ -243,6 +349,18 @@ app.whenReady().then(() => {
     current: openDatabase(paths.dbPath),
   };
   runMigrations(dbHolder.current, logger);
+  const sessionCleanupTimer = setInterval(() => {
+    try {
+      dbHolder.current
+        .prepare('DELETE FROM sessions WHERE expires_at <= ?')
+        .run(new Date().toISOString());
+    } catch (error) {
+      logger.warn('auth.sessions', 'Periodic expired-session cleanup failed', error);
+    }
+  }, 15 * 60 * 1000);
+  sessionCleanupTimer.unref();
+  app.on('before-quit', () => clearInterval(sessionCleanupTimer));
+
   syncLanServerWithSettings(dbHolder.current, paths, logger);
   syncBackupScheduler(dbHolder, paths, logger);
 

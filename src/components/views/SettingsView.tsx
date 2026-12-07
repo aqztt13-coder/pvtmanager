@@ -60,6 +60,7 @@ export function SettingsView({
   // Authorized Admin Reset Modal
   const [resetModalOpen, setResetModalOpen] = useState(false);
   const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirmation, setResetConfirmation] = useState('');
   const [resetting, setResetting] = useState(false);
 
   const canManage = session.permissions.includes('settings.manage');
@@ -202,9 +203,10 @@ export function SettingsView({
     e.preventDefault();
     setResetting(true);
     try {
-      await pvtApi.adminReset(resetPassword);
+      await pvtApi.adminReset(resetPassword, resetConfirmation);
       setResetModalOpen(false);
       setResetPassword('');
+      setResetConfirmation('');
       showToast('info', 'تمت إعادة التهيئة الإدارية بنجاح');
       await onAdminResetCompleted();
     } catch (err) {
@@ -654,6 +656,22 @@ export function SettingsView({
               required
               value={resetPassword}
               onChange={(e) => setResetPassword(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-left text-sm text-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
+            />
+          </div>
+          <div>
+            <label htmlFor="settings-reset-confirm" className="mb-1.5 block text-xs font-semibold">
+              عبارة التأكيد
+            </label>
+            <input
+              id="settings-reset-confirm"
+              type="text"
+              dir="ltr"
+              required
+              value={resetConfirmation}
+              onChange={(e) => setResetConfirmation(e.target.value)}
+              placeholder="RESET_PVT_SYSTEM"
+              autoComplete="off"
               className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-left text-sm text-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
             />
           </div>

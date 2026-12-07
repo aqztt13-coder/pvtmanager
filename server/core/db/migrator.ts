@@ -9,6 +9,7 @@ import { migration003Phase2LabCore } from './migrations/003_phase2_lab_core.ts';
 import { migration004Phase3HrEquipInvImport } from './migrations/004_phase3_hr_equip_inv_import.ts';
 import { migration005Phase4CorrArchiveOpsSafety } from './migrations/005_phase4_corr_archive_ops_safety.ts';
 import { migration006Phase5BackupReporting } from './migrations/006_phase5_backup_reporting.ts';
+import { migration007HashSessionTokens } from './migrations/007_hash_session_tokens.ts';
 
 const MIGRATIONS: Migration[] = [
   migration001InitialSchema,
@@ -17,6 +18,7 @@ const MIGRATIONS: Migration[] = [
   migration004Phase3HrEquipInvImport,
   migration005Phase4CorrArchiveOpsSafety,
   migration006Phase5BackupReporting,
+  migration007HashSessionTokens,
 ];
 
 export function runMigrations(db: SqliteDb, logger?: FileLogger): number {

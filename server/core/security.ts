@@ -1,35 +1,75 @@
-import crypto from 'node:crypto';
+import crypto, { type ScryptOptions } from 'node:crypto';
 import path from 'node:path';
 import { AppServiceError } from './types.ts';
 
-const SCRYPT_KEYLEN = 64;
-const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 } as const;
+import fs from 'node:fs';
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
-  return `scrypt$${salt}$${derived.toString('hex')}`;
+const SCRYPT_KEYLEN = 64;
+const SCRYPT_PARAMS = { N: 65536, r: 8, p: 1, maxmem: 128 * 1024 * 1024 } as const;
+const LEGACY_SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 } as const;
+const DUMMY_PASSWORD_HASH =
+  'scrypt$65536$8$1$00112233445566778899aabbccddeeff$dcd92a0e5f70922bc7f670ff59dca765557ebb000af6bdb7777f8dea1e274adc6b5dc29be38bf466fef5fe5f0719050d73329af0ecc0372da1b93505a1c679ad';
+
+function scryptAsync(
+  password: string,
+  salt: string,
+  keyLength: number,
+  options: ScryptOptions
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, keyLength, options, (error, key) => {
+      if (error) reject(error);
+      else resolve(key as Buffer);
+    });
+  });
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = await scryptAsync(password, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS);
+  return `scrypt$${SCRYPT_PARAMS.N}$${SCRYPT_PARAMS.r}$${SCRYPT_PARAMS.p}$${salt}$${derived.toString('hex')}`;
+}
+
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (typeof password !== 'string' || typeof storedHash !== 'string') return false;
   const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') {
-    return false;
-  }
-  const [, salt, hexDigest] = parts;
-  if (!salt || !hexDigest) {
-    return false;
-  }
   try {
-    const expected = Buffer.from(hexDigest, 'hex');
-    const actual = crypto.scryptSync(password, salt, expected.length, SCRYPT_PARAMS);
-    if (expected.length !== actual.length) {
+    let salt: string;
+    let digestHex: string;
+    let params: ScryptOptions;
+    if (parts.length === 6 && parts[0] === 'scrypt') {
+      const n = Number(parts[1]);
+      const r = Number(parts[2]);
+      const p = Number(parts[3]);
+      salt = parts[4];
+      digestHex = parts[5];
+      if (![16384, 32768, 65536].includes(n) || r !== 8 || p !== 1) return false;
+      params = { N: n, r, p, maxmem: 128 * 1024 * 1024 };
+    } else if (parts.length === 3 && parts[0] === 'scrypt') {
+      // Backward compatibility for existing accounts; successful login upgrades the hash.
+      salt = parts[1];
+      digestHex = parts[2];
+      params = LEGACY_SCRYPT_PARAMS;
+    } else {
       return false;
     }
-    return crypto.timingSafeEqual(expected, actual);
+    if (!salt || !/^[a-f0-9]{32,128}$/i.test(salt) || !/^[a-f0-9]{128}$/i.test(digestHex)) {
+      return false;
+    }
+    const expected = Buffer.from(digestHex, 'hex');
+    const actual = await scryptAsync(password, salt, expected.length, params);
+    return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
   } catch {
     return false;
   }
+}
+
+export async function verifyPasswordOrDummy(password: string, storedHash?: string | null): Promise<boolean> {
+  return verifyPassword(password, storedHash || DUMMY_PASSWORD_HASH);
+}
+
+export function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
 export function generateSessionToken(): string {
@@ -100,14 +140,59 @@ export function isPathWithinDirectory(baseDir: string, candidatePath: string): b
 export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): string {
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, untrustedSubPath);
-  if (
-    resolvedTarget !== resolvedBase &&
-    !resolvedTarget.startsWith(resolvedBase + path.sep)
-  ) {
+  const within = (base: string, candidate: string): boolean => {
+    const relative = path.relative(base, candidate);
+    return relative === '' || (
+      relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative)
+    );
+  };
+
+  if (!within(resolvedBase, resolvedTarget)) {
     throw new AppServiceError(
       'مسار الملف غير مصرح به خارج مجلد البيانات المحدد.',
       403,
       'PATH_TRAVERSAL_BLOCKED'
+    );
+  }
+
+  try {
+    // Resolve real filesystem paths to block symlinks that escape the data directory.
+    const realBase = fs.realpathSync.native(resolvedBase);
+    const realParent = fs.realpathSync.native(path.dirname(resolvedTarget));
+    if (!within(realBase, realParent)) {
+      throw new AppServiceError(
+        'تم رفض مسار يحتوي على رابط رمزي خارج مجلد البيانات.',
+        403,
+        'SYMLINK_ESCAPE_BLOCKED'
+      );
+    }
+    let targetExists = false;
+    try {
+      // lstat detects a symlink itself, including dangling links that existsSync ignores.
+      fs.lstatSync(resolvedTarget);
+      targetExists = true;
+    } catch (targetError) {
+      if ((targetError as NodeJS.ErrnoException).code !== 'ENOENT') throw targetError;
+    }
+    if (targetExists) {
+      // Do not swallow ENOENT from realpath: a dangling symlink is not a safe missing file.
+      const realTarget = fs.realpathSync.native(resolvedTarget);
+      if (!within(realBase, realTarget)) {
+        throw new AppServiceError(
+          'تم رفض مسار ملف خارج مجلد البيانات.',
+          403,
+          'SYMLINK_ESCAPE_BLOCKED'
+        );
+      }
+    }
+  } catch (error) {
+    if (error instanceof AppServiceError) throw error;
+    throw new AppServiceError(
+      'تعذر التحقق من المسار الحقيقي للملف.',
+      400,
+      'PATH_REALPATH_FAILED'
     );
   }
   return resolvedTarget;
@@ -115,6 +200,17 @@ export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): 
 
 export function escapeLikePattern(raw: string): string {
   return raw.trim().replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+export function normalizeBoundedInteger(
+  value: unknown,
+  fallback: number,
+  minimum: number,
+  maximum: number
+): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(maximum, Math.max(minimum, Math.floor(numeric)));
 }
 
 export function parsePositiveInt(value: unknown, labelAr = 'المعرف'): number {
@@ -151,6 +247,10 @@ export function validateSafeStorageDirectory(
   if (!trimmed || trimmed.length > 500) {
     throw new AppServiceError(`مسار (${labelAr}) غير صالح.`, 400, 'INVALID_DIRECTORY');
   }
+  // UNC/network share paths are deliberately rejected; choose a local folder in Electron.
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+    throw new AppServiceError('لا يُسمح بمسارات الشبكة UNC لهذا المجلد.', 400, 'NETWORK_PATH_FORBIDDEN');
+  }
   const resolved = path.resolve(trimmed);
   const appRoot = path.resolve(process.cwd());
   if (resolved === appRoot || resolved.startsWith(appRoot + path.sep)) {
@@ -162,8 +262,13 @@ export function validateSafeStorageDirectory(
   }
 
   const normalizedLower = resolved.toLowerCase();
-  const forbiddenExact = new Set(['/', '/etc', '/usr', '/bin', '/sbin', '/lib', '/proc', '/sys', '/dev']);
-  if (forbiddenExact.has(normalizedLower)) {
+  const forbiddenPrefixes = [
+    '/', '/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64',
+    '/proc', '/sys', '/dev', '/boot', '/run'
+  ];
+  if (forbiddenPrefixes.some((prefix) =>
+    normalizedLower === prefix || normalizedLower.startsWith(prefix + path.sep)
+  )) {
     throw new AppServiceError(`مسار (${labelAr}) غير مسموح به.`, 400, 'FORBIDDEN_DIRECTORY');
   }
   if (
@@ -178,43 +283,47 @@ export function validateSafeStorageDirectory(
       'FORBIDDEN_DIRECTORY'
     );
   }
+  try {
+    let directoryExists = false;
+    try {
+      fs.lstatSync(resolved);
+      directoryExists = true;
+    } catch (statError) {
+      if ((statError as NodeJS.ErrnoException).code !== 'ENOENT') throw statError;
+    }
+    if (directoryExists) {
+      const realResolved = fs.realpathSync.native(resolved);
+      const realLower = realResolved.toLowerCase();
+      if (forbiddenPrefixes.some((prefix) =>
+        realLower === prefix || realLower.startsWith(prefix + path.sep)
+      )) {
+        throw new AppServiceError(
+          `لا يُسمح بمجلد مرتبط رمزياً بمجلد نظام (${labelAr}).`,
+          400,
+          'FORBIDDEN_DIRECTORY'
+        );
+      }
+      return realResolved;
+    }
+  } catch (error) {
+    if (error instanceof AppServiceError) throw error;
+    throw new AppServiceError('تعذر التحقق من المسار الحقيقي للمجلد.', 400, 'PATH_REALPATH_FAILED');
+  }
   return resolved;
 }
 
 const MAX_PRINT_HTML_BYTES = 10 * 1024 * 1024; // 10 MB
 
-export function sanitizeHtmlForOfflinePrint(rawHtml: unknown): string {
-  if (typeof rawHtml !== 'string' || rawHtml.trim() === '') {
-    throw new AppServiceError('محتوى الطباعة غير صالح.', 400, 'INVALID_HTML');
-  }
-  if (Buffer.byteLength(rawHtml, 'utf8') > MAX_PRINT_HTML_BYTES) {
-    throw new AppServiceError(
-      'حجم مستند الطباعة يتجاوز الحد الأقصى المسموح به.',
-      400,
-      'HTML_TOO_LARGE'
-    );
-  }
-
-  const cspMeta =
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;" />';
-
-  let sanitized = rawHtml
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<script\b[^>]*\/?>/gi, '')
-    .replace(/<(iframe|object|embed|applet|base)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src|action)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi, '$1=$2#$2');
-
-  if (!/http-equiv\s*=\s*["']?Content-Security-Policy["']?/i.test(sanitized)) {
-    if (/<head\b[^>]*>/i.test(sanitized)) {
-      sanitized = sanitized.replace(/<head\b[^>]*>/i, (m) => `${m}\n${cspMeta}`);
-    } else {
-      sanitized = `${cspMeta}\n${sanitized}`;
-    }
-  }
-  return sanitized;
+/**
+ * This legacy helper is intentionally disabled: regex-based HTML filtering is not a
+ * security boundary. Electron printing must use the isolated DOM-sandbox renderer.
+ */
+export function sanitizeHtmlForOfflinePrint(_rawHtml: unknown): string {
+  throw new AppServiceError(
+    'عرض HTML للطباعة يجب أن يمر عبر نافذة العرض المعزولة في Electron.',
+    501,
+    'SANDBOXED_HTML_RENDERER_REQUIRED'
+  );
 }
 
 export interface ValidatedLogoFile {

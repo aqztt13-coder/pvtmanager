@@ -1,5 +1,6 @@
 import type { SqliteDb } from '../db/connection.ts';
 import {
+  normalizeBoundedInteger,
   escapeLikePattern,
   hashPassword,
   validateNonEmptyText,
@@ -43,8 +44,8 @@ export function listUsers(
 ): PaginatedResult<UserSummary> {
   assertPermission(db, token, 'users.view');
 
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(100, Math.max(5, Math.floor(params.pageSize ?? 10)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 10, 5, 100);
   const offset = (page - 1) * pageSize;
 
   const sortCol = USER_SORT_COLUMN[params.sortBy ?? 'created_at'] ?? 'u.created_at';
@@ -113,7 +114,7 @@ export function listUsers(
   return { items, total: totalRow.total, page, pageSize };
 }
 
-export function createUser(
+export async function createUser(
   db: SqliteDb,
   token: string | undefined,
   input: {
@@ -125,7 +126,7 @@ export function createUser(
     job_title: string;
     is_active?: boolean;
   }
-): UserSummary {
+): Promise<UserSummary> {
   const ctx = assertPermission(db, token, 'users.create');
   const username = validateUsername(input.username ?? '');
   validatePasswordStrength(input.password ?? '');
@@ -157,7 +158,7 @@ export function createUser(
   }
 
   const now = new Date().toISOString();
-  const passwordHash = hashPassword(input.password);
+  const passwordHash = await hashPassword(input.password);
   const isActive = input.is_active === false ? 0 : 1;
 
   const newId = db.transaction(() => {
@@ -206,7 +207,7 @@ export function createUser(
     .get(newId) as UserSummary;
 }
 
-export function updateUser(
+export async function updateUser(
   db: SqliteDb,
   token: string | undefined,
   userId: number,
@@ -218,7 +219,7 @@ export function updateUser(
     is_active: boolean;
     new_password?: string;
   }
-): UserSummary {
+): Promise<UserSummary> {
   const ctx = assertPermission(db, token, 'users.update');
   const existing = db
     .prepare(
@@ -288,7 +289,7 @@ export function updateUser(
   let newHash: string | null = null;
   if (input.new_password && input.new_password.trim() !== '') {
     validatePasswordStrength(input.new_password);
-    newHash = hashPassword(input.new_password);
+    newHash = await hashPassword(input.new_password);
   }
 
   db.transaction(() => {

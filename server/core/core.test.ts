@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,17 +10,23 @@ import { FileLogger } from './logger.ts';
 import { resolveDataPaths } from './paths.ts';
 import {
   hashPassword,
+  hashSessionToken,
   isPathWithinDirectory,
+  normalizeBoundedInteger,
   resolveConfinedPath,
   validateLogoUpload,
   validatePasswordStrength,
+  validateSafeStorageDirectory,
+  sanitizeHtmlForOfflinePrint,
   verifyPassword,
+  verifyPasswordOrDummy,
 } from './security.ts';
 import { queryAuditLogs } from './services/auditService.ts';
 import { createLanSampleShareToken, verifyLanSampleShareToken } from './services/lanServerService.ts';
 import {
   authorizedAdminReset,
   getBootStatus,
+  getSessionState,
   lockCurrentSession,
   loginWithCredentials,
   performFirstRunSetup,
@@ -52,23 +59,53 @@ function createTempSandbox() {
   return { tempDir, paths, logger, db };
 }
 
-test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', () => {
-  const hashed = hashPassword('OilGas2026');
-  assert.equal(hashed.startsWith('scrypt$'), true);
-  assert.equal(verifyPassword('OilGas2026', hashed), true);
-  assert.equal(verifyPassword('WrongPass1', hashed), false);
+test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', async () => {
+  const hashed = await hashPassword('OilGas2026');
+  assert.equal(hashed.split('$').slice(0, 4).join('$'), 'scrypt$65536$8$1');
+  assert.equal(await verifyPassword('OilGas2026', hashed), true);
+  assert.equal(await verifyPassword('WrongPass1', hashed), false);
+  assert.equal(await verifyPasswordOrDummy('WrongPass1'), false);
+
+  const legacySalt = 'a'.repeat(32);
+  const legacyDigest = crypto.scryptSync('LegacyOil2026', legacySalt, 64, {
+    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024,
+  }).toString('hex');
+  const legacyHash = ['scrypt', legacySalt, legacyDigest].join(String.fromCharCode(36));
+  assert.equal(await verifyPassword('LegacyOil2026', legacyHash), true);
+  assert.equal(normalizeBoundedInteger(Number.NaN, 15, 5, 100), 15);
+  assert.equal(normalizeBoundedInteger(5000, 15, 5, 100), 100);
+  assert.throws(() => validateSafeStorageDirectory('/etc/cron.d'), AppServiceError);
+  assert.throws(() => validateSafeStorageDirectory(String.raw`\\\\server\\share`), AppServiceError);
+  assert.throws(() => sanitizeHtmlForOfflinePrint('<script>alert(1)</script>'), AppServiceError);
 
   assert.throws(() => validatePasswordStrength('12345'), AppServiceError);
   assert.throws(() => validatePasswordStrength('onlyletters'), AppServiceError);
   assert.doesNotThrow(() => validatePasswordStrength('PvtLab2026'));
 
-  const baseDir = path.resolve('/tmp/pvt-attachments');
-  assert.throws(
-    () => resolveConfinedPath(baseDir, '../etc/passwd'),
-    AppServiceError
-  );
-  const safe = resolveConfinedPath(baseDir, 'logo.png');
-  assert.equal(safe.startsWith(baseDir + path.sep), true);
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-confined-'));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-outside-'));
+  try {
+    assert.throws(
+      () => resolveConfinedPath(baseDir, '../etc/passwd'),
+      AppServiceError
+    );
+    const safe = resolveConfinedPath(baseDir, 'logo.png');
+    assert.equal(safe.startsWith(baseDir + path.sep), true);
+
+    fs.symlinkSync(outsideDir, path.join(baseDir, 'escape-dir'), 'dir');
+    assert.throws(
+      () => resolveConfinedPath(baseDir, path.join('escape-dir', 'private.txt')),
+      AppServiceError
+    );
+    fs.symlinkSync(path.join(outsideDir, 'missing.txt'), path.join(baseDir, 'dangling-link.txt'), 'file');
+    assert.throws(
+      () => resolveConfinedPath(baseDir, 'dangling-link.txt'),
+      AppServiceError
+    );
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
 
   // Valid PNG header bytes
   const pngHeader = Buffer.from([
@@ -89,7 +126,7 @@ test('scrypt password hashing, strength check, path confinement, and upload magi
   );
 });
 
-test('application resource path allow-list blocks traversal outside the packaged directory', () => {
+test('application resource path allow-list blocks traversal outside the packaged directory', async () => {
   const root = path.resolve('/tmp/pvt-app/dist');
   assert.equal(isPathWithinDirectory(root, path.join(root, 'index.html')), true);
   assert.equal(isPathWithinDirectory(root, path.join(root, 'assets', 'app.js')), true);
@@ -97,7 +134,7 @@ test('application resource path allow-list blocks traversal outside the packaged
   assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'dist-evil', 'secret.txt')), false);
 });
 
-test('LAN sample share URLs require a database-backed HMAC token', () => {
+test('LAN sample share URLs require a database-backed HMAC token', async () => {
   const { tempDir, db } = createTempSandbox();
   try {
     const sampleNumber = 'PVT-LAN-2026-001';
@@ -107,23 +144,27 @@ test('LAN sample share URLs require a database-backed HMAC token', () => {
     assert.equal(verifyLanSampleShareToken(db, 'PVT-LAN-2026-002', token), false);
     assert.equal(verifyLanSampleShareToken(db, sampleNumber, 'guess'), false);
     assert.equal(verifyLanSampleShareToken(db, sampleNumber, token.slice(1) + '0'), false);
+    const beforeUnknownCheck = db.prepare("SELECT COUNT(*) AS total FROM system_settings WHERE key GLOB 'lan_share_nonce_*'").get() as { total: number };
+    assert.equal(verifyLanSampleShareToken(db, 'PVT-LAN-UNKNOWN-999', 'a'.repeat(64)), false);
+    const afterUnknownCheck = db.prepare("SELECT COUNT(*) AS total FROM system_settings WHERE key GLOB 'lan_share_nonce_*'").get() as { total: number };
+    assert.equal(afterUnknownCheck.total, beforeUnknownCheck.total);
   } finally {
     db.close();
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
-test('SQLite migrations are idempotent and start with zero users for First-Run Setup', () => {
+test('SQLite migrations are idempotent and start with zero users for First-Run Setup', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    assert.equal(getAppliedMigrationsCount(db), 6);
+    assert.equal(getAppliedMigrationsCount(db), 7);
     assert.equal(runMigrations(db), 0); // Second run applies 0
 
     const boot = getBootStatus(db, paths);
     assert.equal(boot.needsFirstRunSetup, true);
 
     // First-run setup creates the first Manager and blocks subsequent setup calls
-    const managerSession = performFirstRunSetup(db, {
+    const managerSession = await performFirstRunSetup(db, {
       username: 'pvt_admin',
       password: 'StrongPassword99',
       confirmPassword: 'StrongPassword99',
@@ -132,9 +173,25 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
     });
 
     assert.equal(managerSession.user.role_code, 'manager');
+    const storedSession = db.prepare('SELECT token FROM sessions WHERE user_id = ?')
+      .get(managerSession.user.id) as { token: string };
+    assert.equal(storedSession.token, hashSessionToken(managerSession.token));
+    assert.equal(getSessionState(db, managerSession.token).token, managerSession.token);
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, false);
+    const assertGenericLoginFailure = (error: unknown) =>
+      error instanceof AppServiceError &&
+      error.code === 'INVALID_CREDENTIALS' &&
+      error.message === 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+    await assert.rejects(
+      () => loginWithCredentials(db, 'unknown_user', 'WrongPassword2026'),
+      assertGenericLoginFailure
+    );
+    await assert.rejects(
+      () => loginWithCredentials(db, 'pvt_admin', 'WrongPassword2026'),
+      assertGenericLoginFailure
+    );
 
-    assert.throws(
+    await assert.rejects(
       () =>
         performFirstRunSetup(db, {
           username: 'second_admin',
@@ -151,10 +208,10 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
   }
 });
 
-test('changing the active data directory is blocked until a safe data migration exists', () => {
+test('changing the active data directory is blocked until a safe data migration exists', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'data_path_mgr',
       password: 'DataPathPassword2026',
       confirmPassword: 'DataPathPassword2026',
@@ -182,10 +239,10 @@ test('changing the active data directory is blocked until a safe data migration 
   }
 });
 
-test('logo replacement commits the new reference before deleting the old file', () => {
+test('logo replacement commits the new reference before deleting the old file', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'logo_tx_mgr',
       password: 'LogoTransaction2026',
       confirmPassword: 'LogoTransaction2026',
@@ -239,10 +296,10 @@ test('logo replacement commits the new reference before deleting the old file', 
   }
 });
 
-test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock, and audit logs', () => {
+test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock, and audit logs', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const managerSession = performFirstRunSetup(db, {
+    const managerSession = await performFirstRunSetup(db, {
       username: 'boss_mgr',
       password: 'ManagerPass2026',
       confirmPassword: 'ManagerPass2026',
@@ -251,7 +308,7 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
     });
 
     // Manager creates Engineer & Viewer
-    const engineer = createUser(db, managerSession.token, {
+    const engineer = await createUser(db, managerSession.token, {
       username: 'eng_ali',
       password: 'Engineer2026',
       full_name: 'علي حسن',
@@ -260,11 +317,11 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
       job_title: 'مهندس فحوصات',
     });
 
-    const engineerSession = loginWithCredentials(db, 'eng_ali', 'Engineer2026');
+    const engineerSession = await loginWithCredentials(db, 'eng_ali', 'Engineer2026');
     assert.equal(engineerSession.user.role_code, 'engineer');
 
     // Engineer is blocked at backend/IPC layer from Manager-only actions
-    assert.throws(
+    await assert.rejects(
       () =>
         createUser(db, engineerSession.token, {
           username: 'unauth_user',
@@ -292,12 +349,12 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
     setUserPermissionOverrides(db, managerSession.token, engineer.id, [
       { permission_code: 'audit.view', effect: 'grant' },
     ]);
-    const reAuthEng = loginWithCredentials(db, 'eng_ali', 'Engineer2026');
+    const reAuthEng = await loginWithCredentials(db, 'eng_ali', 'Engineer2026');
     assert.equal(reAuthEng.permissions.includes('audit.view'), true);
 
     // Manager cannot lock themselves out of core admin permissions
     updateRolePermissions(db, managerSession.token, 'manager', ['dashboard.view']);
-    const refreshedMgr = loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
+    const refreshedMgr = await loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
     assert.equal(refreshedMgr.permissions.includes('roles.manage'), true);
     assert.equal(refreshedMgr.permissions.includes('settings.manage'), true);
 
@@ -321,7 +378,7 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
       'settings.view',
       'settings.manage',
     ]);
-    const fullMgr = loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
+    const fullMgr = await loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
 
     // Lookup create -> soft delete -> recycle bin restore -> soft delete -> permanent purge
     const createdLookup = createLookupValue(db, fullMgr.token, {
@@ -359,19 +416,23 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
       () => listRecycleBinItems(db, refreshedMgr.token),
       (err: unknown) => err instanceof AppServiceError && err.statusCode === 423
     );
-    assert.throws(
+    await assert.rejects(
       () => unlockCurrentSession(db, refreshedMgr.token, 'WrongPassword1'),
       AppServiceError
     );
-    const unlocked = unlockCurrentSession(db, refreshedMgr.token, 'ManagerPass2026');
+    const unlocked = await unlockCurrentSession(db, refreshedMgr.token, 'ManagerPass2026');
     assert.equal(unlocked.is_locked, false);
 
     // Audit log recorded all operations
     const audits = queryAuditLogs(db, { pageSize: 50 });
     assert.equal(audits.total >= 8, true);
 
-    // Authorized administrative reset
-    authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026');
+    // Administrative reset requires a recent password and explicit confirmation phrase.
+    await assert.rejects(
+      () => authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026', 'WRONG_PHRASE'),
+      AppServiceError
+    );
+    await authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026', 'RESET_PVT_SYSTEM');
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, true);
   } finally {
     db.close();

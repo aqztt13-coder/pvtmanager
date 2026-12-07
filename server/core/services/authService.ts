@@ -3,10 +3,11 @@ import type { DataPaths } from '../paths.ts';
 import {
   generateSessionToken,
   hashPassword,
+  hashSessionToken,
+  verifyPasswordOrDummy,
   validateNonEmptyText,
   validatePasswordStrength,
   validateUsername,
-  verifyPassword,
 } from '../security.ts';
 import {
   AppServiceError,
@@ -31,6 +32,7 @@ let lastRateLimitSweepAt = 0;
 
 const loginFailures = new Map<string, number[]>();
 const unlockFailures = new Map<string, number[]>();
+const adminResetFailures = new Map<string, number[]>();
 
 function boundRateLimitStore(store: Map<string, number[]>, nowMs: number): void {
   if (nowMs - lastRateLimitSweepAt >= RATE_LIMIT_SWEEP_INTERVAL_MS) {
@@ -80,6 +82,7 @@ function recordAuthFailure(store: Map<string, number[]>, key: string): void {
 export function clearAuthRateLimitsForTests(): void {
   loginFailures.clear();
   unlockFailures.clear();
+  adminResetFailures.clear();
   lastRateLimitSweepAt = 0;
 }
 
@@ -91,6 +94,7 @@ export function hasAnyUser(db: SqliteDb): boolean {
 }
 
 export function getBootStatus(db: SqliteDb, paths: DataPaths): BootStatus {
+  cleanupExpiredSessions(db);
   const branding = getPublicBranding(db, paths);
   return {
     needsFirstRunSetup: !hasAnyUser(db),
@@ -129,10 +133,15 @@ function getUserSummaryById(db: SqliteDb, userId: number): UserSummary {
   return user;
 }
 
+function cleanupExpiredSessions(db: SqliteDb): void {
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+}
+
 function createSessionForUser(
   db: SqliteDb,
   user: UserSummary
 ): AuthenticatedSession {
+  cleanupExpiredSessions(db);
   const token = generateSessionToken();
   const now = new Date();
   const nowIso = now.toISOString();
@@ -143,7 +152,7 @@ function createSessionForUser(
     INSERT INTO sessions (token, user_id, created_at, last_activity_at, expires_at, is_locked)
     VALUES (?, ?, ?, ?, ?, 0)
   `
-  ).run(token, user.id, nowIso, nowIso, expiresIso);
+  ).run(hashSessionToken(token), user.id, nowIso, nowIso, expiresIso);
 
   const permissions = computeUserEffectivePermissions(db, user.id, user.role_id);
 
@@ -156,7 +165,7 @@ function createSessionForUser(
   };
 }
 
-export function performFirstRunSetup(
+export async function performFirstRunSetup(
   db: SqliteDb,
   input: {
     username: string;
@@ -165,7 +174,7 @@ export function performFirstRunSetup(
     fullName: string;
     divisionName: string;
   }
-): AuthenticatedSession {
+): Promise<AuthenticatedSession> {
   const username = validateUsername(input.username ?? '');
   validatePasswordStrength(input.password ?? '');
   if (input.password !== input.confirmPassword) {
@@ -183,7 +192,7 @@ export function performFirstRunSetup(
     180
   );
 
-  const passwordHash = hashPassword(input.password);
+  const passwordHash = await hashPassword(input.password);
   const now = new Date().toISOString();
 
   const createdUserId = db.transaction(() => {
@@ -262,11 +271,12 @@ export function performFirstRunSetup(
   return createSessionForUser(db, user);
 }
 
-export function loginWithCredentials(
+export async function loginWithCredentials(
   db: SqliteDb,
   usernameInput: string,
-  passwordInput: string
-): AuthenticatedSession {
+  passwordInput: string,
+  clientAddress = 'local'
+): Promise<AuthenticatedSession> {
   const username = (usernameInput ?? '').trim();
   if (!username || typeof passwordInput !== 'string' || passwordInput === '') {
     throw new AppServiceError(
@@ -276,12 +286,12 @@ export function loginWithCredentials(
     );
   }
 
-  const rateKey = username.toLowerCase().slice(0, 32);
-  assertWithinRateLimit(
-    loginFailures,
-    rateKey,
-    'تم تجاوز الحد المسموح لمحاولات تسجيل الدخول الفاشلة. يرجى الانتظار 5 دقائق.'
-  );
+  const normalizedAddress = (clientAddress || 'local').slice(0, 100);
+  const rateKey = `${normalizedAddress}|${username.toLowerCase().slice(0, 32)}`;
+  const ipRateKey = `ip:${normalizedAddress}`;
+  const rateMessage = 'تم تجاوز الحد المسموح لمحاولات تسجيل الدخول من هذا الجهاز. يرجى الانتظار 5 دقائق.';
+  assertWithinRateLimit(loginFailures, rateKey, rateMessage);
+  assertWithinRateLimit(loginFailures, ipRateKey, rateMessage);
 
   const row = db
     .prepare(
@@ -301,15 +311,23 @@ export function loginWithCredentials(
       }
     | undefined;
 
-  if (!row || row.deleted_at !== null) {
+  // Always perform a password KDF, including for unknown/deleted accounts, to reduce enumeration timing leaks.
+  const passwordValid = await verifyPasswordOrDummy(passwordInput, row?.password_hash);
+  if (!row || row.deleted_at !== null || !passwordValid || row.is_active !== 1) {
     recordAuthFailure(loginFailures, rateKey);
+    recordAuthFailure(loginFailures, ipRateKey);
+    const attempts = loginFailures.get(ipRateKey)?.length ?? 1;
+    if (attempts >= 3) {
+      const delayMs = Math.min(15000, 500 * (2 ** (attempts - 3)));
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
     recordAuditLog(db, {
-      userId: null,
+      userId: row && row.deleted_at === null ? row.id : null,
       usernameSnapshot: username,
       action: 'LOGIN_FAILED',
       targetType: 'session',
       targetId: username,
-      details: { reason: 'USER_NOT_FOUND_OR_DELETED' },
+      details: { reason: 'INVALID_CREDENTIALS' },
     });
     throw new AppServiceError(
       'اسم المستخدم أو كلمة المرور غير صحيحة.',
@@ -318,41 +336,15 @@ export function loginWithCredentials(
     );
   }
 
-  if (row.is_active !== 1) {
-    recordAuthFailure(loginFailures, rateKey);
-    recordAuditLog(db, {
-      userId: row.id,
-      usernameSnapshot: row.username,
-      action: 'LOGIN_FAILED',
-      targetType: 'session',
-      targetId: String(row.id),
-      details: { reason: 'ACCOUNT_DISABLED' },
-    });
-    throw new AppServiceError(
-      'هذا الحساب معطل حالياً. يرجى مراجعة مدير الشعبة.',
-      403,
-      'ACCOUNT_DISABLED'
-    );
-  }
-
-  if (!verifyPassword(passwordInput, row.password_hash)) {
-    recordAuthFailure(loginFailures, rateKey);
-    recordAuditLog(db, {
-      userId: row.id,
-      usernameSnapshot: row.username,
-      action: 'LOGIN_FAILED',
-      targetType: 'session',
-      targetId: String(row.id),
-      details: { reason: 'INVALID_PASSWORD' },
-    });
-    throw new AppServiceError(
-      'اسم المستخدم أو كلمة المرور غير صحيحة.',
-      401,
-      'INVALID_CREDENTIALS'
-    );
+  // Upgrade legacy N=16384 hashes after a successful authentication.
+  if (row.password_hash.split('$').length === 3) {
+    const upgradedHash = await hashPassword(passwordInput);
+    db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+      .run(upgradedHash, new Date().toISOString(), row.id);
   }
 
   loginFailures.delete(rateKey);
+  loginFailures.delete(ipRateKey);
   const now = new Date().toISOString();
   db.prepare(`UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?`).run(
     now,
@@ -378,7 +370,7 @@ export function getSessionState(
 ): AuthenticatedSession {
   const ctx = resolveSessionContext(db, token, { allowLocked: true });
   return {
-    token: ctx.token,
+    token: token ?? '',
     user: ctx.user,
     permissions: ctx.permissions,
     is_locked: ctx.isLocked,
@@ -421,11 +413,11 @@ export function lockCurrentSession(
   return { is_locked: true };
 }
 
-export function unlockCurrentSession(
+export async function unlockCurrentSession(
   db: SqliteDb,
   token: string | undefined,
   passwordInput: string
-): AuthenticatedSession {
+): Promise<AuthenticatedSession> {
   const ctx = resolveSessionContext(db, token, { allowLocked: true });
   if (typeof passwordInput !== 'string' || passwordInput === '') {
     throw new AppServiceError('يرجى إدخال كلمة المرور لفتح القفل.', 400, 'MISSING_PASSWORD');
@@ -441,7 +433,7 @@ export function unlockCurrentSession(
     .prepare(`SELECT password_hash FROM users WHERE id = ?`)
     .get(ctx.user.id) as { password_hash: string } | undefined;
 
-  if (!userRow || !verifyPassword(passwordInput, userRow.password_hash)) {
+  if (!userRow || !(await verifyPasswordOrDummy(passwordInput, userRow.password_hash))) {
     recordAuthFailure(unlockFailures, ctx.token);
     recordAuditLog(db, {
       userId: ctx.user.id,
@@ -472,7 +464,7 @@ export function unlockCurrentSession(
   });
 
   return {
-    token: ctx.token,
+    token: token ?? '',
     user: ctx.user,
     permissions: ctx.permissions,
     is_locked: false,
@@ -496,15 +488,16 @@ export function logoutCurrentSession(
       targetId: String(ctx.user.id),
     });
   } catch {
-    db.prepare(`DELETE FROM sessions WHERE token = ?`).run(token);
+    db.prepare(`DELETE FROM sessions WHERE token = ?`).run(hashSessionToken(token));
   }
 }
 
-export function authorizedAdminReset(
+export async function authorizedAdminReset(
   db: SqliteDb,
   token: string | undefined,
-  currentPassword: string
-): void {
+  currentPassword: string,
+  confirmationPhrase: string
+): Promise<void> {
   const ctx = resolveSessionContext(db, token, { allowLocked: false });
   if (ctx.user.role_code !== 'manager') {
     throw new AppServiceError(
@@ -514,17 +507,30 @@ export function authorizedAdminReset(
     );
   }
 
+  const rateKey = String(ctx.user.id);
+  assertWithinRateLimit(adminResetFailures, rateKey, 'تم تجاوز محاولات إعادة التهيئة. حاول بعد خمس دقائق.');
   const row = db
     .prepare(`SELECT password_hash FROM users WHERE id = ?`)
     .get(ctx.user.id) as { password_hash: string } | undefined;
 
-  if (!row || !verifyPassword(currentPassword ?? '', row.password_hash)) {
+  if (!row || !(await verifyPasswordOrDummy(currentPassword ?? '', row.password_hash))) {
+    recordAuthFailure(adminResetFailures, rateKey);
     throw new AppServiceError(
       'كلمة مرور المدير غير صحيحة. تم رفض إعادة التهيئة.',
       401,
       'INVALID_PASSWORD'
     );
   }
+
+  if (confirmationPhrase !== 'RESET_PVT_SYSTEM') {
+    recordAuthFailure(adminResetFailures, rateKey);
+    throw new AppServiceError(
+      'عبارة التأكيد غير صحيحة. اكتب RESET_PVT_SYSTEM لإتمام العملية.',
+      400,
+      'RESET_CONFIRMATION_REQUIRED'
+    );
+  }
+  adminResetFailures.delete(rateKey);
 
   db.transaction(() => {
     recordAuditLog(db, {

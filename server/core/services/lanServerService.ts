@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
 import os from 'node:os';
 import type { SqliteDb } from '../db/connection.ts';
 import type { FileLogger } from '../logger.ts';
@@ -7,7 +9,7 @@ import type { DataPaths } from '../paths.ts';
 import { AppServiceError, type SampleCustodyLog, type SampleRecord } from '../types.ts';
 import { getPublicBranding } from './settingsService.ts';
 
-let lanServer: http.Server | null = null;
+let lanServer: http.Server | https.Server | null = null;
 let activeLanPort: number | null = null;
 
 export function getLanIpv4Addresses(): string[] {
@@ -24,13 +26,24 @@ export function getLanIpv4Addresses(): string[] {
   return addresses;
 }
 
+function getLanProtocol(): 'http' | 'https' {
+  return process.env.PVT_LAN_TLS_CERT_FILE && process.env.PVT_LAN_TLS_KEY_FILE ? 'https' : 'http';
+}
+
+function getLanBindHost(): string {
+  const configured = process.env.PVT_LAN_BIND_HOST?.trim();
+  if (configured) return configured;
+  // Bind to one active LAN address rather than every network interface by default.
+  return getLanIpv4Addresses()[0] ?? '127.0.0.1';
+}
+
 export function buildLanBaseUrls(port: number): string[] {
-  const ips = getLanIpv4Addresses();
-  const urls = ips.map((ip) => `http://${ip}:${port}`);
-  if (urls.length === 0) {
-    urls.push(`http://127.0.0.1:${port}`);
+  const protocol = getLanProtocol();
+  const bindHost = getLanBindHost();
+  if (bindHost === '0.0.0.0' || bindHost === '::') {
+    return getLanIpv4Addresses().map((ip) => `${protocol}://${ip}:${port}`);
   }
-  return urls;
+  return [`${protocol}://${bindHost}:${port}`];
 }
 
 function writeLanShareSecret(db: SqliteDb, secret: string): void {
@@ -52,17 +65,44 @@ function getLanShareSecret(db: SqliteDb): string {
   return secret;
 }
 
-function signLanSampleNumber(secret: string, sampleNumber: string): string {
-  return crypto.createHmac('sha256', secret).update(sampleNumber, 'utf8').digest('hex');
+function sampleNonceSettingKey(sampleNumber: string): string {
+  const id = crypto.createHash('sha256').update(sampleNumber, 'utf8').digest('hex');
+  return 'lan_share_nonce_' + id;
+}
+
+function getLanSampleNonce(db: SqliteDb, sampleNumber: string, create: boolean): string | null {
+  const key = sampleNonceSettingKey(sampleNumber);
+  const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  if (row && /^[a-f0-9]{64}$/i.test(row.value)) return row.value;
+  if (!create) return null;
+
+  const nonce = crypto.randomBytes(32).toString('hex');
+  db.prepare(
+    "INSERT INTO system_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = NULL"
+  ).run(key, nonce, new Date().toISOString());
+  return nonce;
+}
+
+function signLanSampleNumber(secret: string, sampleNumber: string, nonce: string): string {
+  return crypto.createHmac('sha256', secret)
+    .update(sampleNumber + '\0' + nonce, 'utf8')
+    .digest('hex');
 }
 
 export function createLanSampleShareToken(db: SqliteDb, sampleNumber: string): string {
-  return signLanSampleNumber(getLanShareSecret(db), sampleNumber);
+  const nonce = getLanSampleNonce(db, sampleNumber, true);
+  if (!nonce) throw new AppServiceError('تعذر إنشاء رمز مشاركة العينة.', 500, 'LAN_TOKEN_CREATE_FAILED');
+  return signLanSampleNumber(getLanShareSecret(db), sampleNumber, nonce);
 }
 
 export function verifyLanSampleShareToken(db: SqliteDb, sampleNumber: string, suppliedToken: unknown): boolean {
   if (typeof suppliedToken !== 'string' || !/^[a-f0-9]{64}$/i.test(suppliedToken)) return false;
-  const expected = Buffer.from(createLanSampleShareToken(db, sampleNumber), 'hex');
+  const nonce = getLanSampleNonce(db, sampleNumber, false);
+  if (!nonce) return false;
+  const expected = Buffer.from(signLanSampleNumber(getLanShareSecret(db), sampleNumber, nonce), 'hex');
   const supplied = Buffer.from(suppliedToken, 'hex');
   return supplied.length === expected.length && crypto.timingSafeEqual(expected, supplied);
 }
@@ -93,7 +133,7 @@ function refreshStoredSampleQrLinks(db: SqliteDb, port: number | null): void {
         if (!payload || payload.sys !== 'PVT-LAB-IRAQ' || payload.sample_number !== row.sample_number) continue;
         if (baseUrl && secret) {
           payload.lan_pdf_url = baseUrl + '/lan/sample/' + encodeURIComponent(row.sample_number) +
-            '?sig=' + signLanSampleNumber(secret, row.sample_number);
+            '?sig=' + createLanSampleShareToken(db, row.sample_number);
         } else {
           delete payload.lan_pdf_url;
         }
@@ -188,6 +228,7 @@ export function renderSampleLanHtml(
   const branding = getPublicBranding(db, paths);
   const encodedNum = encodeURIComponent(sample.sample_number);
   const shareToken = createLanSampleShareToken(db, sample.sample_number);
+  const printNonce = crypto.randomBytes(18).toString('base64');
 
   const custodyRows =
     custody.length > 0
@@ -212,6 +253,7 @@ export function renderSampleLanHtml(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${printNonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>بطاقة بيانات العينة ${escapeHtml(sample.sample_number)}</title>
   <style>
     * { box-sizing: border-box; }
@@ -337,7 +379,7 @@ export function renderSampleLanHtml(
         </div>
       </div>
       <div class="actions">
-        <button class="btn btn-primary" onclick="window.print()">طباعة / حفظ كـ PDF</button>
+        <button id="print-sample-sheet" class="btn btn-primary" type="button">طباعة / حفظ كـ PDF</button>
         <a class="btn" href="/lan/sample/${encodedNum}/pdf?sig=${shareToken}">تنزيل ملف PDF</a>
       </div>
     </div>
@@ -383,6 +425,9 @@ export function renderSampleLanHtml(
       </tbody>
     </table>
   </div>
+  <script nonce="${printNonce}">
+    document.getElementById('print-sample-sheet')?.addEventListener('click', () => window.print());
+  </script>
 </body>
 </html>`;
 }
@@ -534,7 +579,7 @@ export function syncLanServerWithSettings(
 
   stopLanServer(logger);
 
-  const srv = http.createServer((req, res) => {
+  const requestHandler: http.RequestListener = (req, res) => {
     try {
       const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
       const pdfMatch = reqUrl.pathname.match(/^\/lan\/sample\/([^/]+)\/pdf$/i);
@@ -550,6 +595,9 @@ export function syncLanServerWithSettings(
           'Content-Type': 'application/pdf',
           'Content-Disposition': `inline; filename="sample-${sampleNum.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf"`,
           'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
         });
         res.end(pdf);
         return;
@@ -567,6 +615,9 @@ export function syncLanServerWithSettings(
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
         });
         res.end(html);
         return;
@@ -583,7 +634,20 @@ export function syncLanServerWithSettings(
       res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Internal Error');
     }
-  });
+  };
+
+  const certPath = process.env.PVT_LAN_TLS_CERT_FILE?.trim();
+  const keyPath = process.env.PVT_LAN_TLS_KEY_FILE?.trim();
+  if (Boolean(certPath) !== Boolean(keyPath)) {
+    throw new AppServiceError(
+      'يجب تحديد مساري شهادة TLS والمفتاح الخاص معاً أو تركهما فارغين.',
+      400,
+      'LAN_TLS_CONFIGURATION_INVALID'
+    );
+  }
+  const srv: http.Server | https.Server = certPath && keyPath
+    ? https.createServer({ cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) }, requestHandler)
+    : http.createServer(requestHandler);
 
   srv.on('error', (err) => {
     logger?.warn('lan.server', `LAN server failed on port ${targetPort}: ${err.message}`);
@@ -593,8 +657,9 @@ export function syncLanServerWithSettings(
     }
   });
 
-  srv.listen(targetPort, '0.0.0.0', () => {
-    logger?.info('lan.server', `LAN PDF server listening on 0.0.0.0:${targetPort}`);
+  const bindHost = getLanBindHost();
+  srv.listen(targetPort, bindHost, () => {
+    logger?.info('lan.server', `LAN sample server listening on ${getLanProtocol()}://${bindHost}:${targetPort}`);
   });
 
   lanServer = srv;

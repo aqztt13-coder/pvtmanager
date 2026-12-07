@@ -52,12 +52,12 @@ function createTempSandbox() {
   return { tempDir, paths, logger, db };
 }
 
-test('Phase 5 migration 006 installs backup/reporting schema and seeds zero mock rows', () => {
+test('Phase 5 migration 006 installs backup/reporting schema and seeds zero mock rows', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    assert.equal(getAppliedMigrationsCount(db), 6);
+    assert.equal(getAppliedMigrationsCount(db), 7);
 
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'phase5_mgr',
       password: 'ManagerPassword2026!',
       confirmPassword: 'ManagerPassword2026!',
@@ -75,7 +75,7 @@ test('Phase 5 migration 006 installs backup/reporting schema and seeds zero mock
     assert.equal(listBackups(db, paths, manager.token).length, 0);
 
     const summary = getDashboardSummary(db, paths, logger, manager.token);
-    assert.equal(summary.appliedMigrationsCount, 6);
+    assert.equal(summary.appliedMigrationsCount, 7);
     assert.equal(summary.employeesCount, 0);
     assert.equal(summary.samplesCount, 0);
     assert.equal(summary.notifications.length, 0);
@@ -85,10 +85,10 @@ test('Phase 5 migration 006 installs backup/reporting schema and seeds zero mock
   }
 });
 
-test('Phase 5 Role-Based Dashboard & Global Search enforce RBAC and 2D HR file scope', () => {
+test('Phase 5 Role-Based Dashboard & Global Search enforce RBAC and 2D HR file scope', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'mgr_rbac',
       password: 'ManagerPassword2026!',
       confirmPassword: 'ManagerPassword2026!',
@@ -194,7 +194,7 @@ test('Phase 5 Role-Based Dashboard & Global Search enforce RBAC and 2D HR file s
     );
 
     // Create a viewer user and revoke samples.view & correspondence.view
-    const viewerUser = createUser(db, manager.token, {
+    const viewerUser = await createUser(db, manager.token, {
       username: 'restricted_viewer',
       password: 'ViewerPassword2026!',
       full_name: 'مراقب مقيد',
@@ -224,7 +224,7 @@ test('Phase 5 Role-Based Dashboard & Global Search enforce RBAC and 2D HR file s
       allowed_doc_types: ['NATIONAL_ID'],
     });
 
-    const viewerSession = loginWithCredentials(
+    const viewerSession = await loginWithCredentials(
       db,
       'restricted_viewer',
       'ViewerPassword2026!'
@@ -273,7 +273,7 @@ test('Phase 5 Role-Based Dashboard & Global Search enforce RBAC and 2D HR file s
 test('Phase 5 Official Arabic Reporting & RTL Excel Export sanitize content and enforce permissions', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'mgr_report',
       password: 'ManagerPassword2026!',
       confirmPassword: 'ManagerPassword2026!',
@@ -337,7 +337,7 @@ test('Phase 5 Official Arabic Reporting & RTL Excel Export sanitize content and 
     assert.equal(exportedName.startsWith("'="), true);
 
     // Viewer cannot export reports_export.export without grant
-    const viewerUser = createUser(db, manager.token, {
+    const viewerUser = await createUser(db, manager.token, {
       username: 'viewer_no_export',
       password: 'ViewerPassword2026!',
       full_name: 'مراقب',
@@ -346,7 +346,7 @@ test('Phase 5 Official Arabic Reporting & RTL Excel Export sanitize content and 
       job_title: 'مراقب',
       is_active: true,
     });
-    const viewerSession = loginWithCredentials(
+    const viewerSession = await loginWithCredentials(
       db,
       'viewer_no_export',
       'ViewerPassword2026!'
@@ -370,7 +370,7 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
   const holder: DbHolder = { current: db };
 
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'mgr_backup',
       password: 'ManagerPassword2026!',
       confirmPassword: 'ManagerPassword2026!',
@@ -378,7 +378,7 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
       divisionName: 'شعبة الموائع المكمنية (PVT)',
     });
 
-    const eng = createUser(holder.current, manager.token, {
+    const eng = await createUser(holder.current, manager.token, {
       username: 'eng_no_restore',
       password: 'EngineerPassword2026!',
       full_name: 'مهندس',
@@ -391,7 +391,7 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
       { permission_code: 'backup.view', effect: 'grant' },
       { permission_code: 'backup.manage', effect: 'grant' },
     ]);
-    const engSession = loginWithCredentials(
+    const engSession = await loginWithCredentials(
       holder.current,
       'eng_no_restore',
       'EngineerPassword2026!'
@@ -432,7 +432,7 @@ test('Phase 5 ZIP Backup, Integrity Check (Tamper & Zip-Slip), and Manager-Confi
     assert.equal(verified.valid, true);
     assert.equal(verified.sqliteIntegrityCheck, 'ok');
     assert.equal(verified.dbSha256Match, true);
-    assert.equal(verified.appliedMigrationsCount, 6);
+    assert.equal(verified.appliedMigrationsCount, 7);
 
     // 3. Tamper detection (modify DB bytes inside a copy)
     const rawZip = await JSZip.loadAsync(fs.readFileSync(backup.archive_path));
