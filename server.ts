@@ -252,6 +252,16 @@ const dbHolder: DbHolder = {
 };
 const getDb = () => dbHolder.current;
 runMigrations(getDb(), logger);
+const expiredSessionCleanupTimer = setInterval(() => {
+  try {
+    getDb().prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+  } catch (error) {
+    logger.warn('auth.sessions', 'Periodic expired-session cleanup failed', error);
+  }
+}, 15 * 60 * 1000);
+expiredSessionCleanupTimer.unref();
+process.once('SIGINT', () => clearInterval(expiredSessionCleanupTimer));
+process.once('SIGTERM', () => clearInterval(expiredSessionCleanupTimer));
 syncLanServerWithSettings(getDb(), paths, logger);
 syncBackupScheduler(dbHolder, paths, logger);
 
