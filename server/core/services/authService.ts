@@ -94,6 +94,7 @@ export function hasAnyUser(db: SqliteDb): boolean {
 }
 
 export function getBootStatus(db: SqliteDb, paths: DataPaths): BootStatus {
+  cleanupExpiredSessions(db);
   const branding = getPublicBranding(db, paths);
   return {
     needsFirstRunSetup: !hasAnyUser(db),
@@ -132,10 +133,15 @@ function getUserSummaryById(db: SqliteDb, userId: number): UserSummary {
   return user;
 }
 
+function cleanupExpiredSessions(db: SqliteDb): void {
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+}
+
 function createSessionForUser(
   db: SqliteDb,
   user: UserSummary
 ): AuthenticatedSession {
+  cleanupExpiredSessions(db);
   const token = generateSessionToken();
   const now = new Date();
   const nowIso = now.toISOString();
@@ -458,7 +464,7 @@ export async function unlockCurrentSession(
   });
 
   return {
-    token: ctx.token,
+    token: token ?? '',
     user: ctx.user,
     permissions: ctx.permissions,
     is_locked: false,
