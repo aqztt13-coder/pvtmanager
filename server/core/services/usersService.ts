@@ -1,5 +1,6 @@
 import type { SqliteDb } from '../db/connection.ts';
 import {
+  normalizeBoundedInteger,
   escapeLikePattern,
   hashPassword,
   validateNonEmptyText,
@@ -43,8 +44,8 @@ export function listUsers(
 ): PaginatedResult<UserSummary> {
   assertPermission(db, token, 'users.view');
 
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(100, Math.max(5, Math.floor(params.pageSize ?? 10)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 10, 5, 100);
   const offset = (page - 1) * pageSize;
 
   const sortCol = USER_SORT_COLUMN[params.sortBy ?? 'created_at'] ?? 'u.created_at';
