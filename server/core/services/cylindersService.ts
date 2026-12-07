@@ -1,5 +1,7 @@
 import type { SqliteDb } from '../db/connection.ts';
-import { validateNonEmptyText } from '../security.ts';
+import {
+  normalizeBoundedInteger,
+validateNonEmptyText } from '../security.ts';
 import {
   AppServiceError,
   type CylinderRecord,
@@ -82,8 +84,8 @@ export function listCylinders(
   assertPermission(db, token, 'cylinders.view');
 
   const alertDays = getHydroAlertWindowDays(db);
-  const page = Math.max(1, Math.floor(params.page ?? 1));
-  const pageSize = Math.min(100, Math.max(5, Math.floor(params.pageSize ?? 20)));
+  const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
+  const pageSize = normalizeBoundedInteger(params.pageSize, 20, 5, 100);
 
   const where: string[] = ['deleted_at IS NULL'];
   const bind: Array<string | number> = [];
