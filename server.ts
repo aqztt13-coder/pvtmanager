@@ -275,7 +275,22 @@ app.use((req, res, next) => {
   }
   next();
 });
-app.use(express.json({ limit: '16mb' }));
+app.use(express.json({
+  // Keep the normal API payload small; only known upload endpoints may use the 16 MB ceiling.
+  limit: '16mb',
+  verify(req, _res, buffer) {
+    const requestPath = (req as Request).path || '';
+    const uploadRoute = /\/(?:attachments?(?:\/|$)|employee-files\/|bulk-import\/|scanner\/scan|sds\/)/i.test(requestPath);
+    const allowedBytes = uploadRoute ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
+    if (buffer.length > allowedBytes) {
+      const error = new Error('حجم بيانات الطلب يتجاوز الحد المسموح لهذا المسار.');
+      (error as Error & { status?: number; statusCode?: number; type?: string }).status = 413;
+      (error as Error & { status?: number; statusCode?: number; type?: string }).statusCode = 413;
+      (error as Error & { status?: number; statusCode?: number; type?: string }).type = 'entity.too.large';
+      throw error;
+    }
+  },
+}));
 
 const AUTH_REQUEST_WINDOW_MS = 5 * 60 * 1000;
 const AUTH_REQUEST_LIMIT = 20;
@@ -337,15 +352,42 @@ apiRouter.get('/auth/boot-status', (_req, res) => {
   res.json(getBootStatus(getDb(), paths));
 });
 
-apiRouter.post('/auth/first-run-setup', rateLimitAuthRequests, (req, res) => {
-  const session = performFirstRunSetup(getDb(), req.body);
-  res.status(201).json(session);
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const normalized = address.toLowerCase().replace(/^::ffff:/, '');
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized.startsWith('127.');
+}
+
+apiRouter.post('/auth/first-run-setup', rateLimitAuthRequests, async (req, res, next) => {
+  try {
+    // Setup must remain local even when an administrator later enables LAN access.
+    if (!isLoopbackAddress(req.socket.remoteAddress)) {
+      res.status(403).json({
+        message: 'التهيئة الأولية متاحة من الجهاز المضيف فقط.',
+        code: 'LOCAL_SETUP_ONLY',
+      });
+      return;
+    }
+    const session = await performFirstRunSetup(getDb(), req.body);
+    res.status(201).json(session);
+  } catch (error) {
+    next(error);
+  }
 });
 
-apiRouter.post('/auth/login', rateLimitAuthRequests, (req, res) => {
-  const { username, password } = req.body ?? {};
-  const session = loginWithCredentials(getDb(), username, password);
-  res.json(session);
+apiRouter.post('/auth/login', rateLimitAuthRequests, async (req, res, next) => {
+  try {
+    const { username, password } = req.body ?? {};
+    const session = await loginWithCredentials(
+      getDb(),
+      username,
+      password,
+      req.socket.remoteAddress ?? 'unknown'
+    );
+    res.json(session);
+  } catch (error) {
+    next(error);
+  }
 });
 
 apiRouter.get('/auth/session', (req, res) => {
@@ -360,9 +402,13 @@ apiRouter.post('/auth/lock', (req, res) => {
   res.json(lockCurrentSession(getDb(), extractBearerToken(req)));
 });
 
-apiRouter.post('/auth/unlock', rateLimitAuthRequests, (req, res) => {
-  const { password } = req.body ?? {};
-  res.json(unlockCurrentSession(getDb(), extractBearerToken(req), password));
+apiRouter.post('/auth/unlock', rateLimitAuthRequests, async (req, res, next) => {
+  try {
+    const { password } = req.body ?? {};
+    res.json(await unlockCurrentSession(getDb(), extractBearerToken(req), password));
+  } catch (error) {
+    next(error);
+  }
 });
 
 apiRouter.post('/auth/logout', (req, res) => {
@@ -370,10 +416,19 @@ apiRouter.post('/auth/logout', (req, res) => {
   res.json({ success: true });
 });
 
-apiRouter.post('/auth/admin-reset', (req, res) => {
-  const { currentPassword } = req.body ?? {};
-  authorizedAdminReset(getDb(), extractBearerToken(req), currentPassword);
-  res.json({ success: true });
+apiRouter.post('/auth/admin-reset', rateLimitAuthRequests, async (req, res, next) => {
+  try {
+    const { currentPassword, confirmationPhrase } = req.body ?? {};
+    await authorizedAdminReset(
+      getDb(),
+      extractBearerToken(req),
+      currentPassword,
+      confirmationPhrase
+    );
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
 });
 
 apiRouter.get('/dashboard/summary', (req, res) => {
@@ -400,14 +455,22 @@ apiRouter.get('/users', (req, res) => {
   res.json(result);
 });
 
-apiRouter.post('/users', (req, res) => {
-  const created = createUser(getDb(), extractBearerToken(req), req.body);
-  res.status(201).json(created);
+apiRouter.post('/users', async (req, res, next) => {
+  try {
+    const created = await createUser(getDb(), extractBearerToken(req), req.body);
+    res.status(201).json(created);
+  } catch (error) {
+    next(error);
+  }
 });
 
-apiRouter.put('/users/:id', (req, res) => {
-  const id = parseIntId(req.params.id, 'المستخدم');
-  res.json(updateUser(getDb(), extractBearerToken(req), id, req.body));
+apiRouter.put('/users/:id', async (req, res, next) => {
+  try {
+    const id = parseIntId(req.params.id, 'المستخدم');
+    res.json(await updateUser(getDb(), extractBearerToken(req), id, req.body));
+  } catch (error) {
+    next(error);
+  }
 });
 
 apiRouter.delete('/users/:id', (req, res) => {
@@ -1543,7 +1606,7 @@ apiRouter.post('/backups', async (req, res, next) => {
         { token: extractBearerToken(req) },
         {
           backupType: 'manual',
-          targetDir: req.body?.targetDir,
+          targetDir: undefined,
           notes: req.body?.notes,
         }
       )
