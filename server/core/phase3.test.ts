@@ -87,12 +87,12 @@ function createTempSandbox() {
   return { tempDir, paths, logger, db };
 }
 
-test('Phase 3 migration 004 starts with zero operational rows and seeds reference requirements/lookups', () => {
+test('Phase 3 migration 004 starts with zero operational rows and seeds reference requirements/lookups', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    assert.equal(getAppliedMigrationsCount(db), 6);
+    assert.equal(getAppliedMigrationsCount(db), 7);
 
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'phase3_mgr',
       password: 'Phase3Manager2026!',
       confirmPassword: 'Phase3Manager2026!',
@@ -114,10 +114,10 @@ test('Phase 3 migration 004 starts with zero operational rows and seeds referenc
   }
 });
 
-test('Phase 3 HR workflow: Employees, Transfers, Attendance, Leave Balances, Courses, Holidays, Reports & Digital File 2D Permissions', () => {
+test('Phase 3 HR workflow: Employees, Transfers, Attendance, Leave Balances, Courses, Holidays, Reports & Digital File 2D Permissions', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'hr_mgr',
       password: 'HrManager2026!',
       confirmPassword: 'HrManager2026!',
@@ -125,7 +125,7 @@ test('Phase 3 HR workflow: Employees, Transfers, Attendance, Leave Balances, Cou
       divisionName: 'شعبة الموائع المكمنية (PVT)',
     });
 
-    const engUser = createUser(db, manager.token, {
+    const engUser = await createUser(db, manager.token, {
       username: 'hr_eng',
       password: 'HrEngineer2026!',
       full_name: 'المهندس سامر',
@@ -133,7 +133,7 @@ test('Phase 3 HR workflow: Employees, Transfers, Attendance, Leave Balances, Cou
       division_name: 'شعبة الموائع المكمنية',
       job_title: 'مهندس مختبر',
     });
-    const viewerUser = createUser(db, manager.token, {
+    const viewerUser = await createUser(db, manager.token, {
       username: 'hr_view',
       password: 'HrViewer2026!',
       full_name: 'مطلع جودة',
@@ -142,8 +142,8 @@ test('Phase 3 HR workflow: Employees, Transfers, Attendance, Leave Balances, Cou
       job_title: 'مراقب',
     });
 
-    const engineer = loginWithCredentials(db, 'hr_eng', 'HrEngineer2026!');
-    const viewer = loginWithCredentials(db, 'hr_view', 'HrViewer2026!');
+    const engineer = await loginWithCredentials(db, 'hr_eng', 'HrEngineer2026!');
+    const viewer = await loginWithCredentials(db, 'hr_view', 'HrViewer2026!');
 
     // Viewer & default Engineer cannot create employees (RBAC check)
     assert.throws(
@@ -439,10 +439,10 @@ test('Phase 3 HR workflow: Employees, Transfers, Attendance, Leave Balances, Cou
   }
 });
 
-test('Phase 3 Equipment & Inventory workflows: Maintenance/Calibration alerts, Transfers, Faults, Stock ledger negative-block, Chemical SDS & Recycle Bin', () => {
+test('Phase 3 Equipment & Inventory workflows: Maintenance/Calibration alerts, Transfers, Faults, Stock ledger negative-block, Chemical SDS & Recycle Bin', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'lab_ops_mgr',
       password: 'LabOpsManager2026!',
       confirmPassword: 'LabOpsManager2026!',
@@ -623,7 +623,7 @@ async function buildWorkbookBase64(
 test('Phase 3 Excel Bulk Import: Template download, row-level Arabic validation errors, and atomic commit across all 4 entities', async () => {
   const { tempDir, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'bulk_mgr',
       password: 'BulkManager2026!',
       confirmPassword: 'BulkManager2026!',
