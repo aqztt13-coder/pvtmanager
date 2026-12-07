@@ -439,62 +439,6 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
-);
-  assert.equal(await verifyPassword('LegacyOil2026', legacyHash), true);
-  assert.equal(normalizeBoundedInteger(Number.NaN, 15, 5, 100), 15);
-  assert.equal(normalizeBoundedInteger(5000, 15, 5, 100), 100);
-  assert.throws(() => validateSafeStorageDirectory('/etc/cron.d'), AppServiceError);
-  assert.throws(() => validateSafeStorageDirectory(String.raw`\\\\server\\share`), AppServiceError);
-  assert.throws(() => sanitizeHtmlForOfflinePrint('<script>alert(1)</script>'), AppServiceError);
-
-  assert.throws(() => validatePasswordStrength('12345'), AppServiceError);
-  assert.throws(() => validatePasswordStrength('onlyletters'), AppServiceError);
-  assert.doesNotThrow(() => validatePasswordStrength('PvtLab2026'));
-
-  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-confined-'));
-  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pvt-outside-'));
-  try {
-    assert.throws(
-      () => resolveConfinedPath(baseDir, '../etc/passwd'),
-      AppServiceError
-    );
-    const safe = resolveConfinedPath(baseDir, 'logo.png');
-    assert.equal(safe.startsWith(baseDir + path.sep), true);
-
-    fs.symlinkSync(outsideDir, path.join(baseDir, 'escape-dir'), 'dir');
-    assert.throws(
-      () => resolveConfinedPath(baseDir, path.join('escape-dir', 'private.txt')),
-      AppServiceError
-    );
-    fs.symlinkSync(path.join(outsideDir, 'missing.txt'), path.join(baseDir, 'dangling-link.txt'), 'file');
-    assert.throws(
-      () => resolveConfinedPath(baseDir, 'dangling-link.txt'),
-      AppServiceError
-    );
-  } finally {
-    fs.rmSync(baseDir, { recursive: true, force: true });
-    fs.rmSync(outsideDir, { recursive: true, force: true });
-  }
-
-  // Valid PNG header bytes
-  const pngHeader = Buffer.from([
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00,
-  ]).toString('base64');
-  const validated = validateLogoUpload('crest.png', 'image/png', pngHeader);
-  assert.equal(validated.extension, '.png');
-
-  // Fake PNG extension with non-PNG payload must be rejected
-  assert.throws(
-    () =>
-      validateLogoUpload(
-        'fake.png',
-        'image/png',
-        Buffer.from('<script>alert(1)</script>').toString('base64')
-      ),
-    AppServiceError
-  );
-});
-
 test('application resource path allow-list blocks traversal outside the packaged directory', async () => {
   const root = path.resolve('/tmp/pvt-app/dist');
   assert.equal(isPathWithinDirectory(root, path.join(root, 'index.html')), true);
