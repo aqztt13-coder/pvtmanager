@@ -71,7 +71,7 @@ function createTempSandbox() {
   return { tempDir, paths, logger, db };
 }
 
-test('Phase 2 unit conversions and cylinder Hydro-test state computation', () => {
+test('Phase 2 unit conversions and cylinder Hydro-test state computation', async () => {
   const barVal = convertPressure(1450.3773773, 'psi', 'bar');
   assert.ok(barVal !== null && Math.abs(barVal - 100) < 0.001);
   assert.equal(convertPressure(null, 'psi', 'bar'), null);
@@ -93,7 +93,7 @@ test('Phase 2 unit conversions and cylinder Hydro-test state computation', () =>
   assert.equal(computeCylinderHydroState('2026-10-01', 30, ref).hydro_state, 'valid');
 });
 
-test('Phase 2 QR payload builder and multi-format scanner parser', () => {
+test('Phase 2 QR payload builder and multi-format scanner parser', async () => {
   const payload = buildSampleQrPayload(
     {
       sample_number: 'BHS-RML-2026-001',
@@ -136,10 +136,10 @@ test('Phase 2 QR payload builder and multi-format scanner parser', () => {
   assert.equal(rawParsed.sampleNumber, 'OIL-2026-007');
 });
 
-test('Phase 2 full lab workflow: Fields/Wells, Cylinders Hydro alerts, Samples Custody/QC/QR, PVT, Attachments, LAN PDF, Recycle Bin & RBAC', () => {
+test('Phase 2 full lab workflow: Fields/Wells, Cylinders Hydro alerts, Samples Custody/QC/QR, PVT, Attachments, LAN PDF, Recycle Bin & RBAC', async () => {
   const { tempDir, paths, logger, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'lab_mgr',
       password: 'LabManager2026!',
       confirmPassword: 'LabManager2026!',
@@ -147,7 +147,7 @@ test('Phase 2 full lab workflow: Fields/Wells, Cylinders Hydro alerts, Samples C
       divisionName: 'شعبة الموائع المكمنية (PVT)',
     });
 
-    createUser(db, manager.token, {
+    await createUser(db, manager.token, {
       username: 'lab_eng',
       password: 'LabEngineer2026!',
       full_name: 'المهندس أحمد',
@@ -155,7 +155,7 @@ test('Phase 2 full lab workflow: Fields/Wells, Cylinders Hydro alerts, Samples C
       division_name: 'شعبة الموائع المكمنية',
       job_title: 'مهندس مختبر PVT',
     });
-    createUser(db, manager.token, {
+    await createUser(db, manager.token, {
       username: 'lab_view',
       password: 'LabViewer2026!',
       full_name: 'مراقب الجودة',
@@ -164,8 +164,8 @@ test('Phase 2 full lab workflow: Fields/Wells, Cylinders Hydro alerts, Samples C
       job_title: 'مطلع',
     });
 
-    const engineer = loginWithCredentials(db, 'lab_eng', 'LabEngineer2026!');
-    const viewer = loginWithCredentials(db, 'lab_view', 'LabViewer2026!');
+    const engineer = await loginWithCredentials(db, 'lab_eng', 'LabEngineer2026!');
+    const viewer = await loginWithCredentials(db, 'lab_view', 'LabViewer2026!');
 
     // 1. RBAC checks: viewer cannot create fields/samples/pvt; engineer cannot soft-delete
     assert.throws(
