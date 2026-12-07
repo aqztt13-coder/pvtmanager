@@ -1677,6 +1677,9 @@ app.get('/lan/sample/:sampleNumber/pdf', (req, res) => {
     }
     const pdf = generateSamplePdfBuffer(getDb(), paths, req.params.sampleNumber);
     res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Disposition',
@@ -1700,11 +1703,11 @@ app.get('/lan/sample/:sampleNumber', (req, res) => {
     }
     const html = renderSampleLanHtml(getDb(), paths, req.params.sampleNumber);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader(
-      'Content-Security-Policy',
-      "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;"
-    );
+    // renderSampleLanHtml carries the per-response nonce CSP meta policy.
     res.send(html);
   } catch (err) {
     if (err instanceof AppServiceError) {
