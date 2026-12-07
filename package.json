@@ -12,7 +12,7 @@
     "clean": "node scripts/clean.mjs",
     "lint": "tsc --noEmit",
     "electron:compile": "tsc -p electron/tsconfig.json",
-    "electron:dist": "npm run build && npm run electron:compile && electron-builder --win --config electron-builder.yml",
+    "electron:dist": "npm run build && npm run electron:compile && electron-builder --win --config electron-builder.yml --publish never",
     "typecheck:electron": "tsc -p electron/tsconfig.json --noEmit",
     "test": "tsx --test server/core/core.test.ts server/core/phase2.test.ts server/core/phase3.test.ts server/core/phase4.test.ts server/core/phase5.test.ts",
     "verify": "npm run lint && npm run typecheck:electron && npm test && npm run build"
@@ -52,5 +52,7 @@
   },
   "engines": {
     "node": ">=24.23.0"
-  }
+  },
+  "description": "Offline Arabic PVT laboratory and division management system",
+  "author": "Reservoir Fluids Division - Laboratories & Quality Control Department"
 }
