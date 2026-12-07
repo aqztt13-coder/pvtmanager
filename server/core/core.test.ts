@@ -71,6 +71,7 @@ test('scrypt password hashing, strength check, path confinement, and upload magi
     N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024,
   }).toString('hex');
   const legacyHash = ['scrypt', legacySalt, legacyDigest].join(String.fromCharCode(36));
+  assert.equal(await verifyPassword('LegacyOil2026', legacyHash), true);
   assert.equal(normalizeBoundedInteger(Number.NaN, 15, 5, 100), 15);
   assert.equal(normalizeBoundedInteger(5000, 15, 5, 100), 100);
   assert.throws(() => validateSafeStorageDirectory('/etc/cron.d'), AppServiceError);
