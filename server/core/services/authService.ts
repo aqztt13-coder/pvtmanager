@@ -174,7 +174,7 @@ export async function performFirstRunSetup(
     fullName: string;
     divisionName: string;
   }
-): AuthenticatedSession {
+): Promise<AuthenticatedSession> {
   const username = validateUsername(input.username ?? '');
   validatePasswordStrength(input.password ?? '');
   if (input.password !== input.confirmPassword) {
