@@ -168,7 +168,9 @@ export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): 
         'SYMLINK_ESCAPE_BLOCKED'
       );
     }
-    if (fs.existsSync(resolvedTarget)) {
+    try {
+      // lstat detects a symlink itself, including dangling links that existsSync ignores.
+      fs.lstatSync(resolvedTarget);
       const realTarget = fs.realpathSync.native(resolvedTarget);
       if (!within(realBase, realTarget)) {
         throw new AppServiceError(
@@ -177,6 +179,8 @@ export function resolveConfinedPath(baseDir: string, untrustedSubPath: string): 
           'SYMLINK_ESCAPE_BLOCKED'
         );
       }
+    } catch (targetError) {
+      if ((targetError as NodeJS.ErrnoException).code !== 'ENOENT') throw targetError;
     }
   } catch (error) {
     if (error instanceof AppServiceError) throw error;
