@@ -52,11 +52,11 @@ function createTempSandbox() {
   return { tempDir, paths, logger, db };
 }
 
-test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', () => {
-  const hashed = hashPassword('OilGas2026');
+test('scrypt password hashing, strength check, path confinement, and upload magic-byte validation', async () => {
+  const hashed = await hashPassword('OilGas2026');
   assert.equal(hashed.startsWith('scrypt$'), true);
-  assert.equal(verifyPassword('OilGas2026', hashed), true);
-  assert.equal(verifyPassword('WrongPass1', hashed), false);
+  assert.equal(await verifyPassword('OilGas2026', hashed), true);
+  assert.equal(await verifyPassword('WrongPass1', hashed), false);
 
   assert.throws(() => validatePasswordStrength('12345'), AppServiceError);
   assert.throws(() => validatePasswordStrength('onlyletters'), AppServiceError);
@@ -89,7 +89,7 @@ test('scrypt password hashing, strength check, path confinement, and upload magi
   );
 });
 
-test('application resource path allow-list blocks traversal outside the packaged directory', () => {
+test('application resource path allow-list blocks traversal outside the packaged directory', async () => {
   const root = path.resolve('/tmp/pvt-app/dist');
   assert.equal(isPathWithinDirectory(root, path.join(root, 'index.html')), true);
   assert.equal(isPathWithinDirectory(root, path.join(root, 'assets', 'app.js')), true);
@@ -97,7 +97,7 @@ test('application resource path allow-list blocks traversal outside the packaged
   assert.equal(isPathWithinDirectory(root, path.resolve(root, '..', 'dist-evil', 'secret.txt')), false);
 });
 
-test('LAN sample share URLs require a database-backed HMAC token', () => {
+test('LAN sample share URLs require a database-backed HMAC token', async () => {
   const { tempDir, db } = createTempSandbox();
   try {
     const sampleNumber = 'PVT-LAN-2026-001';
@@ -113,17 +113,17 @@ test('LAN sample share URLs require a database-backed HMAC token', () => {
   }
 });
 
-test('SQLite migrations are idempotent and start with zero users for First-Run Setup', () => {
+test('SQLite migrations are idempotent and start with zero users for First-Run Setup', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    assert.equal(getAppliedMigrationsCount(db), 6);
+    assert.equal(getAppliedMigrationsCount(db), 7);
     assert.equal(runMigrations(db), 0); // Second run applies 0
 
     const boot = getBootStatus(db, paths);
     assert.equal(boot.needsFirstRunSetup, true);
 
     // First-run setup creates the first Manager and blocks subsequent setup calls
-    const managerSession = performFirstRunSetup(db, {
+    const managerSession = await performFirstRunSetup(db, {
       username: 'pvt_admin',
       password: 'StrongPassword99',
       confirmPassword: 'StrongPassword99',
@@ -134,7 +134,7 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
     assert.equal(managerSession.user.role_code, 'manager');
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, false);
 
-    assert.throws(
+    await assert.rejects(
       () =>
         performFirstRunSetup(db, {
           username: 'second_admin',
@@ -151,10 +151,10 @@ test('SQLite migrations are idempotent and start with zero users for First-Run S
   }
 });
 
-test('changing the active data directory is blocked until a safe data migration exists', () => {
+test('changing the active data directory is blocked until a safe data migration exists', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'data_path_mgr',
       password: 'DataPathPassword2026',
       confirmPassword: 'DataPathPassword2026',
@@ -182,10 +182,10 @@ test('changing the active data directory is blocked until a safe data migration 
   }
 });
 
-test('logo replacement commits the new reference before deleting the old file', () => {
+test('logo replacement commits the new reference before deleting the old file', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const manager = performFirstRunSetup(db, {
+    const manager = await performFirstRunSetup(db, {
       username: 'logo_tx_mgr',
       password: 'LogoTransaction2026',
       confirmPassword: 'LogoTransaction2026',
@@ -239,10 +239,10 @@ test('logo replacement commits the new reference before deleting the old file', 
   }
 });
 
-test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock, and audit logs', () => {
+test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock, and audit logs', async () => {
   const { tempDir, paths, db } = createTempSandbox();
   try {
-    const managerSession = performFirstRunSetup(db, {
+    const managerSession = await performFirstRunSetup(db, {
       username: 'boss_mgr',
       password: 'ManagerPass2026',
       confirmPassword: 'ManagerPass2026',
@@ -251,7 +251,7 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
     });
 
     // Manager creates Engineer & Viewer
-    const engineer = createUser(db, managerSession.token, {
+    const engineer = await createUser(db, managerSession.token, {
       username: 'eng_ali',
       password: 'Engineer2026',
       full_name: 'علي حسن',
@@ -260,11 +260,11 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
       job_title: 'مهندس فحوصات',
     });
 
-    const engineerSession = loginWithCredentials(db, 'eng_ali', 'Engineer2026');
+    const engineerSession = await loginWithCredentials(db, 'eng_ali', 'Engineer2026');
     assert.equal(engineerSession.user.role_code, 'engineer');
 
     // Engineer is blocked at backend/IPC layer from Manager-only actions
-    assert.throws(
+    await assert.rejects(
       () =>
         createUser(db, engineerSession.token, {
           username: 'unauth_user',
@@ -292,12 +292,12 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
     setUserPermissionOverrides(db, managerSession.token, engineer.id, [
       { permission_code: 'audit.view', effect: 'grant' },
     ]);
-    const reAuthEng = loginWithCredentials(db, 'eng_ali', 'Engineer2026');
+    const reAuthEng = await loginWithCredentials(db, 'eng_ali', 'Engineer2026');
     assert.equal(reAuthEng.permissions.includes('audit.view'), true);
 
     // Manager cannot lock themselves out of core admin permissions
     updateRolePermissions(db, managerSession.token, 'manager', ['dashboard.view']);
-    const refreshedMgr = loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
+    const refreshedMgr = await loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
     assert.equal(refreshedMgr.permissions.includes('roles.manage'), true);
     assert.equal(refreshedMgr.permissions.includes('settings.manage'), true);
 
@@ -321,7 +321,7 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
       'settings.view',
       'settings.manage',
     ]);
-    const fullMgr = loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
+    const fullMgr = await loginWithCredentials(db, 'boss_mgr', 'ManagerPass2026');
 
     // Lookup create -> soft delete -> recycle bin restore -> soft delete -> permanent purge
     const createdLookup = createLookupValue(db, fullMgr.token, {
@@ -371,7 +371,7 @@ test('RBAC enforcement, per-user overrides, soft delete, recycle bin, auto-lock,
     assert.equal(audits.total >= 8, true);
 
     // Authorized administrative reset
-    authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026');
+    await authorizedAdminReset(db, refreshedMgr.token, 'ManagerPass2026', 'RESET_PVT_SYSTEM');
     assert.equal(getBootStatus(db, paths).needsFirstRunSetup, true);
   } finally {
     db.close();
