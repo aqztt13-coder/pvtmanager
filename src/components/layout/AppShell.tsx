@@ -11,7 +11,6 @@ import {
   FileArchive,
   FileSpreadsheet,
   FlaskConical,
-  HardDriveDownload,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -22,7 +21,6 @@ import {
   Printer,
   Search,
   Settings,
-  Shield,
   ShieldAlert,
   Sun,
   TestTubes,
@@ -167,22 +165,10 @@ const NAV_ITEMS: NavItem[] = [
     icon: Printer,
   },
   {
-    id: 'backup',
-    label: 'النسخ الاحتياطي والاستعادة',
-    requiredPermission: 'backup.view',
-    icon: HardDriveDownload,
-  },
-  {
     id: 'users',
     label: 'المستخدمون والصلاحيات',
     requiredPermission: 'users.view',
     icon: Users,
-  },
-  {
-    id: 'roles',
-    label: 'مصفوفة الأدوار',
-    requiredPermission: 'roles.view',
-    icon: Shield,
   },
   {
     id: 'lookups',
@@ -249,8 +235,11 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
-  const visibleNavItems = NAV_ITEMS.filter((item) =>
-    session.permissions.includes(item.requiredPermission)
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) =>
+      session.permissions.includes(item.requiredPermission) ||
+      (item.id === 'users' && session.permissions.includes('roles.manage')) ||
+      (item.id === 'settings' && session.permissions.includes('backup.view'))
   );
   const activeNav =
     visibleNavItems.find((item) => item.id === activeSection) ?? visibleNavItems[0];

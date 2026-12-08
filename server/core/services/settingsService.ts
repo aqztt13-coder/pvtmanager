@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import type { SqliteDb } from '../db/connection.ts';
 import type { FileLogger } from '../logger.ts';
@@ -19,34 +18,6 @@ import {
 } from '../types.ts';
 import { recordAuditLog } from './auditService.ts';
 import { assertPermission } from './rbacService.ts';
-
-function computeLanUrls(port: number): string[] {
-  const tlsEnabled = Boolean(
-    process.env.PVT_LAN_TLS_CERT_FILE && process.env.PVT_LAN_TLS_KEY_FILE
-  );
-  const protocol = tlsEnabled ? 'https' : 'http';
-  const configuredHost = process.env.PVT_LAN_BIND_HOST?.trim();
-  const ifaces = os.networkInterfaces();
-  const addresses: string[] = [];
-  for (const entries of Object.values(ifaces)) {
-    if (!entries) continue;
-    for (const info of entries) {
-      if (info.family === 'IPv4' && !info.internal && info.address) {
-        addresses.push(info.address);
-      }
-    }
-  }
-
-  if (configuredHost && configuredHost !== '0.0.0.0' && configuredHost !== '::') {
-    return [`${protocol}://${configuredHost}:${port}`];
-  }
-  if (configuredHost === '0.0.0.0' || configuredHost === '::') {
-    return (addresses.length ? addresses : ['127.0.0.1'])
-      .map((address) => `${protocol}://${address}:${port}`);
-  }
-  const defaultHost = addresses[0] ?? '127.0.0.1';
-  return [`${protocol}://${defaultHost}:${port}`];
-}
 
 function readSettingsMap(db: SqliteDb): Record<string, string> {
   const rows = db
@@ -136,8 +107,6 @@ export function getSystemSettings(
     Number.isFinite(hydroAlertParsed) && hydroAlertParsed >= 1 && hydroAlertParsed <= 365
       ? hydroAlertParsed
       : 30;
-  const lanEnabled = map.lan_server_enabled === '1';
-
   const backupIntervalParsed = Number.parseInt(map.backup_interval_hours ?? '24', 10);
   const backupIntervalHours =
     Number.isFinite(backupIntervalParsed) &&
@@ -166,11 +135,11 @@ export function getSystemSettings(
     data_dir: paths.dataDir,
     logo_filename: map.logo_filename ?? '',
     logo_data_url: getLogoDataUrl(paths.brandingDir, map.logo_filename ?? ''),
-    lan_server_enabled: lanEnabled,
+    lan_server_enabled: false,
     lan_server_port: lanPort,
-    lan_shared_folder_url: map.lan_shared_folder_url ?? '',
+    lan_shared_folder_url: '',
     hydro_alert_days: hydroAlertDays,
-    lan_urls: lanEnabled ? computeLanUrls(lanPort) : [],
+    lan_urls: [],
     backup_auto_enabled: map.backup_auto_enabled === '1',
     backup_interval_hours: backupIntervalHours,
     backup_target_dir: map.backup_target_dir ?? '',
@@ -244,23 +213,6 @@ export function updateSystemSettings(
     );
   }
 
-  const lanEnabled =
-    input.lan_server_enabled !== undefined
-      ? Boolean(input.lan_server_enabled)
-      : currentMap.lan_server_enabled === '1';
-
-  const lanPortRaw =
-    input.lan_server_port !== undefined
-      ? Math.floor(Number(input.lan_server_port))
-      : Number.parseInt(currentMap.lan_server_port ?? '4872', 10) || 4872;
-  if (!Number.isFinite(lanPortRaw) || lanPortRaw < 1024 || lanPortRaw > 65535) {
-    throw new AppServiceError(
-      'منفذ خادم الشبكة المحلية (LAN) يجب أن يكون بين 1024 و 65535.',
-      400,
-      'INVALID_LAN_PORT'
-    );
-  }
-
   const hydroAlertRaw =
     input.hydro_alert_days !== undefined
       ? Math.floor(Number(input.hydro_alert_days))
@@ -272,11 +224,6 @@ export function updateSystemSettings(
       'INVALID_HYDRO_ALERT_DAYS'
     );
   }
-
-  const lanSharedUrl =
-    input.lan_shared_folder_url !== undefined
-      ? input.lan_shared_folder_url.trim().slice(0, 300)
-      : currentMap.lan_shared_folder_url ?? '';
 
   const backupAutoEnabled =
     input.backup_auto_enabled !== undefined
@@ -361,9 +308,7 @@ export function updateSystemSettings(
     upsert.run('division_name', divName, now, ctx.user.id);
     upsert.run('report_header_subtitle', subtitle, now, ctx.user.id);
     upsert.run('auto_lock_minutes', String(autoLock), now, ctx.user.id);
-    upsert.run('lan_server_enabled', lanEnabled ? '1' : '0', now, ctx.user.id);
-    upsert.run('lan_server_port', String(lanPortRaw), now, ctx.user.id);
-    upsert.run('lan_shared_folder_url', lanSharedUrl, now, ctx.user.id);
+    upsert.run('lan_server_enabled', '0', now, ctx.user.id);
     upsert.run('hydro_alert_days', String(hydroAlertRaw), now, ctx.user.id);
     upsert.run('backup_auto_enabled', backupAutoEnabled ? '1' : '0', now, ctx.user.id);
     upsert.run('backup_interval_hours', String(backupIntervalRaw), now, ctx.user.id);
@@ -382,8 +327,7 @@ export function updateSystemSettings(
         organization_name: orgName,
         division_name: divName,
         auto_lock_minutes: autoLock,
-        lan_server_enabled: lanEnabled,
-        lan_server_port: lanPortRaw,
+        lan_server_enabled: false,
         hydro_alert_days: hydroAlertRaw,
         backup_auto_enabled: backupAutoEnabled,
         backup_interval_hours: backupIntervalRaw,

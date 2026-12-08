@@ -1,7 +1,5 @@
 import {
   AlertOctagon,
-  FolderOpen,
-  Globe,
   RotateCcw,
   Save,
   Upload,
@@ -15,6 +13,7 @@ import {
   type FormEvent,
 } from 'react';
 import { ApiClientError, pvtApi } from '../../api/client.ts';
+import { BackupRestoreView } from './BackupRestoreView.tsx';
 import type {
   AuthenticatedSession,
   LogEntry,
@@ -31,27 +30,22 @@ interface SettingsViewProps {
   session: AuthenticatedSession;
   onSettingsUpdated: () => Promise<void>;
   onAdminResetCompleted: () => Promise<void>;
+  onBackupRestored: () => Promise<void>;
 }
 
 export function SettingsView({
   session,
   onSettingsUpdated,
   onAdminResetCompleted,
+  onBackupRestored,
 }: SettingsViewProps) {
   const { showToast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [settings, setSettings] = useState<SystemSettingsPayload | null>(null);
-  const [companyName, setCompanyName] = useState('');
-  const [authorityName, setAuthorityName] = useState('');
   const [orgName, setOrgName] = useState('');
   const [divName, setDivName] = useState('');
-  const [reportSubtitle, setReportSubtitle] = useState('');
   const [autoLockMinutes, setAutoLockMinutes] = useState(15);
-  const [dataDir, setDataDir] = useState('');
-  const [lanEnabled, setLanEnabled] = useState(false);
-  const [lanPort, setLanPort] = useState(4173);
-  const [lanSharedFolderUrl, setLanSharedFolderUrl] = useState('');
   const [hydroAlertDays, setHydroAlertDays] = useState(30);
   const [errorLogs, setErrorLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,27 +57,26 @@ export function SettingsView({
   const [resetConfirmation, setResetConfirmation] = useState('');
   const [resetting, setResetting] = useState(false);
 
+  const canViewSettings = session.permissions.includes('settings.view');
   const canManage = session.permissions.includes('settings.manage');
   const isManager = session.user.role_code === 'manager';
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
+      if (!canViewSettings) {
+        setSettings(null);
+        setErrorLogs([]);
+        return;
+      }
       const [s, logs] = await Promise.all([
         pvtApi.getSettings(),
         pvtApi.getErrorLogs(),
       ]);
       setSettings(s);
-      setCompanyName(s.company_name);
-      setAuthorityName(s.authority_name);
       setOrgName(s.organization_name);
       setDivName(s.division_name);
-      setReportSubtitle(s.report_header_subtitle);
       setAutoLockMinutes(s.auto_lock_minutes);
-      setDataDir(s.data_dir);
-      setLanEnabled(s.lan_server_enabled);
-      setLanPort(s.lan_server_port);
-      setLanSharedFolderUrl(s.lan_shared_folder_url);
       setHydroAlertDays(s.hydro_alert_days);
       setErrorLogs(logs);
     } catch (err) {
@@ -95,7 +88,7 @@ export function SettingsView({
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [canViewSettings, showToast]);
 
   useEffect(() => {
     void loadSettings();
@@ -106,16 +99,11 @@ export function SettingsView({
     setSaving(true);
     try {
       const updated = await pvtApi.updateSettings({
-        company_name: companyName,
-        authority_name: authorityName,
         organization_name: orgName,
         division_name: divName,
-        report_header_subtitle: reportSubtitle,
+        report_header_subtitle: settings?.report_header_subtitle ?? '',
         auto_lock_minutes: autoLockMinutes,
-        data_dir: dataDir,
-        lan_server_enabled: lanEnabled,
-        lan_server_port: lanPort,
-        lan_shared_folder_url: lanSharedFolderUrl,
+        data_dir: settings?.data_dir ?? '',
         hydro_alert_days: hydroAlertDays,
         backup_auto_enabled: settings?.backup_auto_enabled,
         backup_interval_hours: settings?.backup_interval_hours,
@@ -184,21 +172,6 @@ export function SettingsView({
     }
   }
 
-  async function handlePickFolder() {
-    try {
-      const picked = await pvtApi.pickDirectory();
-      if (picked) {
-        setDataDir(picked);
-      }
-    } catch (err) {
-      showToast(
-        'error',
-        'تعذر اختيار مجلد الحفظ',
-        err instanceof ApiClientError ? err.message : undefined
-      );
-    }
-  }
-
   async function handleAdminReset(e: FormEvent) {
     e.preventDefault();
     setResetting(true);
@@ -220,9 +193,35 @@ export function SettingsView({
     }
   }
 
-  if (loading || !settings) {
+  if (loading) {
     return (
       <div className="h-72 animate-pulse rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900" />
+    );
+  }
+
+  if (!canViewSettings) {
+    return (
+      <div className="space-y-4">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-bold text-[#0B1F3A] dark:text-white">
+            النسخ الاحتياطي والاستعادة
+          </h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            الوصول إلى أدوات النسخ الاحتياطي وفق الصلاحيات الممنوحة لحسابك.
+          </p>
+        </section>
+        {session.permissions.includes('backup.view') ? (
+          <BackupRestoreView session={session} onRestored={onBackupRestored} />
+        ) : null}
+      </div>
+    );
+  }
+
+  if (!settings) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-white p-5 text-center text-sm text-red-700 dark:border-red-900/60 dark:bg-slate-900 dark:text-red-300">
+        تعذر تحميل إعدادات النظام. أعد فتح الصفحة أو تحقق من سجل الأخطاء.
+      </div>
     );
   }
 
@@ -230,12 +229,17 @@ export function SettingsView({
 
   return (
     <div className="space-y-6">
-      {/* Live Official Report Header Preview */}
+      {/* Identity preview */}
       <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-sm font-bold text-[#0B1F3A] dark:text-white">
-            معاينة الترويسة الرسمية للتقارير الصادرة
-          </h2>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-[#0B1F3A] dark:text-white">
+              الهوية الرسمية للقسم والشعبة
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              معاينة بيانات الهوية التي تظهر في الترويسات الرسمية.
+            </p>
+          </div>
           {canManage ? (
             <div className="flex items-center gap-2">
               <input
@@ -261,303 +265,68 @@ export function SettingsView({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>الافتراضي</span>
+                  <span>الشعار الافتراضي</span>
                 </button>
               ) : null}
             </div>
           ) : null}
         </div>
-
         <div className="flex flex-col items-center justify-between gap-4 rounded-lg border border-slate-200 bg-slate-50 px-6 py-4 sm:flex-row dark:border-slate-800 dark:bg-slate-950/60">
           <div className="text-center sm:text-right">
-            <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-              {companyName} · {authorityName}
+            <p className="text-xs font-bold text-[#0B1F3A] dark:text-[#C89B3C]">
+              {orgName || 'اسم القسم'}
             </p>
-            <p className="mt-0.5 text-xs font-bold text-[#0B1F3A] dark:text-[#C89B3C]">
-              {orgName}
-            </p>
-            <p className="mt-0.5 text-base font-bold text-slate-900 dark:text-white">
-              {divName}
-            </p>
-            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-              {reportSubtitle}
+            <p className="mt-1 text-base font-bold text-slate-900 dark:text-white">
+              {divName || 'اسم الشعبة'}
             </p>
           </div>
           <img
             src={previewLogo}
-            alt="الشعار الرسمي في الترويسة"
+            alt="الشعار الرسمي للقسم"
             referrerPolicy="no-referrer"
             className="h-16 w-16 rounded-xl border border-[#C89B3C]/50 object-cover bg-[#0B1F3A]"
           />
         </div>
       </section>
 
-      {/* General Settings Form */}
-      <form
-        onSubmit={handleSaveSettings}
-        className="rounded-xl border border-slate-200 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900"
-      >
-        <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">
-          إعدادات الهوية والأمان ومسار البيانات
-        </h3>
-
+      <form onSubmit={handleSaveSettings} className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900">
+        <div>
+          <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">إعدادات الهوية</h3>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">يقتصر تعريف الهوية على اسم القسم واسم الشعبة.</p>
+        </div>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label
-              htmlFor="settings-company-name"
-              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-            >
-              اسم الشركة / الوزارة
-            </label>
-            <input
-              id="settings-company-name"
-              type="text"
-              required
-              disabled={!canManage}
-              value={companyName}
-              onChange={(e) => setCompanyName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
+            <label htmlFor="settings-org-name" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">اسم القسم</label>
+            <input id="settings-org-name" type="text" required minLength={3} maxLength={180} disabled={!canManage} value={orgName} onChange={(e) => setOrgName(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900" />
           </div>
-
           <div>
-            <label
-              htmlFor="settings-authority-name"
-              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-            >
-              اسم الهيئة / الإدارة العامة
-            </label>
-            <input
-              id="settings-authority-name"
-              type="text"
-              required
-              disabled={!canManage}
-              value={authorityName}
-              onChange={(e) => setAuthorityName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="settings-org-name"
-              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-            >
-              اسم الجهة / القسم الأعلى
-            </label>
-            <input
-              id="settings-org-name"
-              type="text"
-              required
-              disabled={!canManage}
-              value={orgName}
-              onChange={(e) => setOrgName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="settings-div-name"
-              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-            >
-              اسم الشعبة
-            </label>
-            <input
-              id="settings-div-name"
-              type="text"
-              required
-              disabled={!canManage}
-              value={divName}
-              onChange={(e) => setDivName(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
+            <label htmlFor="settings-div-name" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">اسم الشعبة</label>
+            <input id="settings-div-name" type="text" required minLength={3} maxLength={180} disabled={!canManage} value={divName} onChange={(e) => setDivName(e.target.value)} className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900" />
           </div>
         </div>
+        {canManage ? <div className="flex justify-end"><button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#14335C] disabled:opacity-60 dark:bg-[#C89B3C] dark:text-[#08111E]"><Save className="h-4 w-4" /><span>{saving ? 'جاري الحفظ...' : 'حفظ الهوية'}</span></button></div> : null}
+      </form>
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div className="md:col-span-2">
-            <label
-              htmlFor="settings-report-subtitle"
-              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-            >
-              العنوان الفرعي للتقارير الرسمية
-            </label>
-            <input
-              id="settings-report-subtitle"
-              type="text"
-              required
-              disabled={!canManage}
-              value={reportSubtitle}
-              onChange={(e) => setReportSubtitle(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="settings-autolock"
-              className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-            >
-              مهلة القفل التلقائي (بالدقائق)
-            </label>
-            <input
-              id="settings-autolock"
-              type="number"
-              min={1}
-              max={240}
-              required
-              disabled={!canManage}
-              value={autoLockMinutes}
-              onChange={(e) => setAutoLockMinutes(Number(e.target.value))}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm tabular-nums text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
-          </div>
-        </div>
-
+      <form onSubmit={handleSaveSettings} className="rounded-xl border border-slate-200 bg-white p-5 space-y-4 dark:border-slate-800 dark:bg-slate-900">
         <div>
-          <label
-            htmlFor="settings-datadir"
-            className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-          >
-            مسار حفظ قاعدة البيانات والمرفقات (خارج مجلد التنصيب)
-          </label>
-          <div className="flex gap-2">
-            <input
-              id="settings-datadir"
-              type="text"
-              dir="ltr"
-              disabled={!canManage}
-              value={dataDir}
-              onChange={(e) => setDataDir(e.target.value)}
-              className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-left text-xs font-mono-tabular text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900"
-            />
-            {pvtApi.isElectronDesktop() && canManage ? (
-              <button
-                type="button"
-                onClick={() => void handlePickFolder()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-              >
-                <FolderOpen className="h-4 w-4" />
-                <span>استعراض</span>
-              </button>
-            ) : null}
-          </div>
-          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-            تغيير المسار يعتمد عند إعادة تشغيل التطبيق ويحمي بيانات الشعبة أثناء
-            التحديثات.
-          </p>
+          <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">إعدادات تشغيل النظام</h3>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">إعدادات القفل التلقائي وتنبيهات فحص الأسطوانات.</p>
         </div>
-
-        {/* Phase 2 LAN PDF Access & Hydro-test Alert Window */}
-        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-4 dark:border-slate-800 dark:bg-slate-950/60">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-[#0B1F3A] dark:text-[#C89B3C]" />
-              <h4 className="text-xs font-bold text-[#0B1F3A] dark:text-[#C89B3C]">
-                إعدادات الوصول عبر الشبكة المحلية (LAN PDF) وتنبيهات الأسطوانات
-              </h4>
-            </div>
-            <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-              <input
-                type="checkbox"
-                disabled={!canManage}
-                checked={lanEnabled}
-                onChange={(e) => setLanEnabled(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300"
-              />
-              <span>تفعيل خادم LAN لفتح بطاقات وملفات PDF للعينات</span>
-            </label>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label htmlFor="settings-autolock" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">مهلة القفل التلقائي (بالدقائق)</label>
+            <input id="settings-autolock" type="number" min={1} max={240} required disabled={!canManage} value={autoLockMinutes} onChange={(e) => setAutoLockMinutes(Number(e.target.value))} className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm tabular-nums text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900" />
           </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div>
-              <label
-                htmlFor="settings-lan-port"
-                className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                منفذ خادم الشبكة المحلية (LAN Port)
-              </label>
-              <input
-                id="settings-lan-port"
-                type="number"
-                min={1024}
-                max={65535}
-                disabled={!canManage}
-                value={lanPort}
-                onChange={(e) => setLanPort(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:bg-slate-900"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="settings-hydro-days"
-                className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                التنبيه المسبق لفحص الأسطوانات (أيام)
-              </label>
-              <input
-                id="settings-hydro-days"
-                type="number"
-                min={1}
-                max={365}
-                disabled={!canManage}
-                value={hydroAlertDays}
-                onChange={(e) => setHydroAlertDays(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:bg-slate-900"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="settings-shared-folder"
-                className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                مسار المجلد المشترك (اختياري)
-              </label>
-              <input
-                id="settings-shared-folder"
-                type="text"
-                dir="ltr"
-                disabled={!canManage}
-                value={lanSharedFolderUrl}
-                onChange={(e) => setLanSharedFolderUrl(e.target.value)}
-                placeholder="\\\\PVT-SERVER\\SamplesPDF"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-xs font-mono-tabular text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:bg-slate-900"
-              />
-            </div>
+          <div>
+            <label htmlFor="settings-hydro-days" className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">التنبيه المسبق لفحص الأسطوانات (أيام)</label>
+            <input id="settings-hydro-days" type="number" min={1} max={365} required disabled={!canManage} value={hydroAlertDays} onChange={(e) => setHydroAlertDays(Number(e.target.value))} className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-sm tabular-nums text-slate-900 focus:bg-white disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-900" />
           </div>
-
-          {settings.lan_urls && settings.lan_urls.length > 0 ? (
-            <div className="text-[11px] text-slate-600 dark:text-slate-400">
-              <p className="font-semibold mb-1">روابط الوصول المحلية المتاحة عند التفعيل:</p>
-              <div className="flex flex-wrap gap-2" dir="ltr">
-                {settings.lan_urls.map((url) => (
-                  <span
-                    key={url}
-                    className="rounded border border-slate-300 bg-white px-2 py-0.5 font-mono-tabular text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                  >
-                    {url}/lan/sample/&lt;SAMPLE_NUMBER&gt;/pdf
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
         </div>
-
-        {canManage ? (
-          <div className="flex justify-end pt-2">
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-bold text-white transition-colors hover:bg-[#14335C] disabled:opacity-60 dark:bg-[#C89B3C] dark:text-[#08111E]"
-            >
-              <Save className="h-4 w-4" />
-              <span>{saving ? 'جاري الحفظ...' : 'حفظ الإعدادات'}</span>
-            </button>
-          </div>
-        ) : null}
+        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-800 dark:bg-slate-950">
+          <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">موقع قاعدة البيانات والمرفقات الحالي</p>
+          <p dir="ltr" className="mt-1 break-all text-left text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">{settings.data_dir}</p>
+        </div>
+        {canManage ? <div className="flex justify-end"><button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-[#0B1F3A] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#14335C] disabled:opacity-60 dark:bg-[#C89B3C] dark:text-[#08111E]"><Save className="h-4 w-4" /><span>{saving ? 'جاري الحفظ...' : 'حفظ إعدادات التشغيل'}</span></button></div> : null}
       </form>
 
       {/* Error Log File Viewer */}
@@ -605,6 +374,18 @@ export function SettingsView({
           </div>
         )}
       </section>
+
+      {session.permissions.includes('backup.view') ? (
+        <section className="space-y-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white">النسخ الاحتياطي والاستعادة</h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              إنشاء النسخ الاحتياطية وفحص سلامتها واستعادة البيانات من الأرشيفات المعتمدة.
+            </p>
+          </div>
+          <BackupRestoreView session={session} onRestored={onBackupRestored} />
+        </section>
+      ) : null}
 
       {/* Authorized Administrative Reset (Manager Only) */}
       {isManager ? (

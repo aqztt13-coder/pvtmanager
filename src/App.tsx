@@ -7,7 +7,6 @@ import { GlobalSearchModal } from './components/common/GlobalSearchModal.tsx';
 import { AppShell, type NavSectionId } from './components/layout/AppShell.tsx';
 import { ToastProvider, useToast } from './components/ui/ToastProvider.tsx';
 import { AuditLogsView } from './components/views/AuditLogsView.tsx';
-import { BackupRestoreView } from './components/views/BackupRestoreView.tsx';
 import { BulkImportView } from './components/views/BulkImportView.tsx';
 import { CorrespondenceView } from './components/views/CorrespondenceView.tsx';
 import { CylindersView } from './components/views/CylindersView.tsx';
@@ -23,7 +22,6 @@ import { PvtAnalysesView } from './components/views/PvtAnalysesView.tsx';
 import { RecycleBinView } from './components/views/RecycleBinView.tsx';
 import { ReportingCenterView } from './components/views/ReportingCenterView.tsx';
 import { ReportsArchiveView } from './components/views/ReportsArchiveView.tsx';
-import { RolesMatrixView } from './components/views/RolesMatrixView.tsx';
 import { SafetyRecordsView } from './components/views/SafetyRecordsView.tsx';
 import { SamplesView } from './components/views/SamplesView.tsx';
 import { SettingsView } from './components/views/SettingsView.tsx';
@@ -182,7 +180,11 @@ function PvtApplication() {
         ? 'recycle'
         : raw === 'pvt_analyses'
           ? 'pvt'
-          : target.section;
+          : raw === 'backup'
+            ? 'settings'
+            : raw === 'roles'
+              ? 'users'
+              : target.section;
     setActiveSection(normalized);
     setFocusRequest({
       section: normalized,
@@ -374,31 +376,8 @@ function PvtApplication() {
             }}
           />
         );
-      case 'backup':
-        return (
-          <BackupRestoreView
-            session={session}
-            onRestored={async () => {
-              await loadBootStatus();
-              try {
-                const refreshed = await pvtApi.getSession();
-                setSession(refreshed);
-              } catch {
-                setSessionToken(null);
-                setSession(null);
-                setActiveSection('dashboard');
-                showToast(
-                  'info',
-                  'تمت استعادة قاعدة البيانات بنجاح. يرجى تسجيل الدخول بالحسابات المستعادة.'
-                );
-              }
-            }}
-          />
-        );
       case 'users':
         return <UsersView session={session} />;
-      case 'roles':
-        return <RolesMatrixView session={session} />;
       case 'lookups':
         return <LookupsView session={session} />;
       case 'audit':
@@ -421,6 +400,21 @@ function PvtApplication() {
             onAdminResetCompleted={async () => {
               setSession(null);
               await loadBootStatus();
+            }}
+            onBackupRestored={async () => {
+              await loadBootStatus();
+              try {
+                const refreshed = await pvtApi.getSession();
+                setSession(refreshed);
+              } catch {
+                setSessionToken(null);
+                setSession(null);
+                setActiveSection('dashboard');
+                showToast(
+                  'info',
+                  'تمت استعادة قاعدة البيانات بنجاح. يرجى تسجيل الدخول بالحسابات المستعادة.'
+                );
+              }
             }}
           />
         );

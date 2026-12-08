@@ -14,6 +14,7 @@ import { formatIraqiDateTime } from '../../utils/formatters.ts';
 import { ConfirmDialog } from '../ui/ConfirmDialog.tsx';
 import { DataTable, type DataTableColumn } from '../ui/DataTable.tsx';
 import { Modal } from '../ui/Modal.tsx';
+import { RolesMatrixView } from './RolesMatrixView.tsx';
 import { useToast } from '../ui/ToastProvider.tsx';
 
 interface UsersViewProps {
@@ -66,6 +67,9 @@ export function UsersView({ session }: UsersViewProps) {
   const canCreate = session.permissions.includes('users.create');
   const canUpdate = session.permissions.includes('users.update');
   const canDelete = session.permissions.includes('users.delete');
+  const canManageRoles = session.permissions.includes('roles.manage');
+  const canViewRoles = session.permissions.includes('roles.view') || canManageRoles;
+  const canDelegateRoleManagement = session.user.role_code === 'manager';
 
   const fetchUsers = useCallback(async () => {
     setLoading(true);
@@ -349,6 +353,22 @@ export function UsersView({ session }: UsersViewProps) {
 
   return (
     <div className="space-y-4">
+      {canViewRoles ? (
+        <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+          <details>
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-sm font-bold text-[#0B1F3A] dark:text-white">
+              <span>مصفوفة الأدوار والصلاحيات</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                {canManageRoles ? 'إدارة الصلاحيات حسب الوحدة' : 'عرض الصلاحيات'}
+              </span>
+            </summary>
+            <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <RolesMatrixView session={session} />
+            </div>
+          </details>
+        </section>
+      ) : null}
+
       <DataTable
         columns={columns}
         data={users}
@@ -583,12 +603,16 @@ export function UsersView({ session }: UsersViewProps) {
           <div className="space-y-4">
             <p className="text-xs text-slate-600 dark:text-slate-400">
               يرث المستخدم صلاحيات دوره تلقائياً، ويمكنك منح صلاحية إضافية أو
-              سحبها بشكل استثنائي لهذا الحساب.
+              سحبها بشكل استثنائي لهذا الحساب. تخويل إدارة مصفوفة الأدوار
+              (roles.manage) متاح للمدير حصراً، ولا يستطيع المخوّل منح هذا التخويل لمستخدم آخر.
             </p>
             <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
               {rolesMatrix.allPermissions.map((perm) => {
                 const roleHas = targetRolePermissions.includes(perm.code);
                 const val = overridesMap[perm.code] ?? 'inherit';
+                const roleManagementLocked =
+                  perm.code === 'roles.manage' &&
+                  (!canDelegateRoleManagement || permTarget?.role_code === 'manager');
                 return (
                   <div
                     key={perm.code}
@@ -604,6 +628,7 @@ export function UsersView({ session }: UsersViewProps) {
                       </p>
                     </div>
                     <select
+                      disabled={roleManagementLocked}
                       value={val}
                       onChange={(e) =>
                         setOverridesMap((prev) => ({
