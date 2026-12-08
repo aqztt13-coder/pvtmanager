@@ -54,3 +54,49 @@
     display: none !important;
   }
 }
+
+
+/* HR section tabs: explicit high-contrast states across light and dark themes. */
+.hr-tab-button {
+  border: 1px solid #cbd5e1;
+  background-color: #f1f5f9;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.hr-tab-button:hover:not([aria-pressed='true']):not(:disabled) {
+  background-color: #e2e8f0;
+}
+
+.hr-tab-button[aria-pressed='true'] {
+  border-color: #c89b3c;
+  background-color: #0b1f3a;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 12%);
+}
+
+.dark .hr-tab-button {
+  border-color: #334155;
+  background-color: #1e293b;
+  color: #cbd5e1;
+}
+
+.dark .hr-tab-button:hover:not([aria-pressed='true']):not(:disabled) {
+  background-color: #334155;
+}
+
+.dark .hr-tab-button[aria-pressed='true'] {
+  border-color: #c89b3c;
+  background-color: #c89b3c;
+  color: #08111e;
+}
+
+.hr-tab-button:focus-visible {
+  outline: 2px solid #c89b3c;
+  outline-offset: 2px;
+}
+
+.hr-tab-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
