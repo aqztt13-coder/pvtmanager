@@ -64,6 +64,7 @@ export function UsersView({ session }: UsersViewProps) {
   >({});
   const [savingPerms, setSavingPerms] = useState(false);
 
+  const canViewUsers = session.permissions.includes('users.view');
   const canCreate = session.permissions.includes('users.create');
   const canUpdate = session.permissions.includes('users.update');
   const canDelete = session.permissions.includes('users.delete');
@@ -98,8 +99,8 @@ export function UsersView({ session }: UsersViewProps) {
   }, [page, pageSize, roleFilter, search, sortBy, sortDir, statusFilter]);
 
   useEffect(() => {
-    void fetchUsers();
-  }, [fetchUsers]);
+    if (canViewUsers) void fetchUsers();
+  }, [fetchUsers, canViewUsers]);
 
   function openCreateModal() {
     setEditingUser(null);
@@ -369,6 +370,7 @@ export function UsersView({ session }: UsersViewProps) {
         </section>
       ) : null}
 
+      {canViewUsers ? (
       <DataTable
         columns={columns}
         data={users}
@@ -440,6 +442,7 @@ export function UsersView({ session }: UsersViewProps) {
           ) : null
         }
       />
+      ) : null}
 
       {/* Create/Edit User Modal */}
       <Modal

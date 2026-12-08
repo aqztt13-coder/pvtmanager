@@ -42,7 +42,7 @@ export function listUsers(
   token: string | undefined,
   params: UsersQueryParams
 ): PaginatedResult<UserSummary> {
-  assertAnyPermission(db, token, ['users.view', 'roles.manage']);
+  assertPermission(db, token, 'users.view');
 
   const page = normalizeBoundedInteger(params.page, 1, 1, 1000000);
   const pageSize = normalizeBoundedInteger(params.pageSize, 10, 5, 100);
