@@ -36,6 +36,7 @@ jobs:
         run: npm run verify
 
   windows-installer:
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     needs: quality
     steps:

@@ -185,18 +185,22 @@ export function resolveSessionContext(
   };
 }
 
+export function assertAnyPermission(
+  db: SqliteDb,
+  token: string | undefined | null,
+  requiredPermissions: PermissionCode[]
+): ActiveSessionContext {
+  const ctx = resolveSessionContext(db, token, { allowLocked: false });
+  if (!requiredPermissions.some((permission) => ctx.permissions.includes(permission))) {
+    throw new AppServiceError('ليس لديك الصلاحية الكافية لتنفيذ هذا الإجراء.', 403, 'FORBIDDEN');
+  }
+  return ctx;
+}
+
 export function assertPermission(
   db: SqliteDb,
   token: string | undefined | null,
   requiredPermission: PermissionCode
 ): ActiveSessionContext {
-  const ctx = resolveSessionContext(db, token, { allowLocked: false });
-  if (!ctx.permissions.includes(requiredPermission)) {
-    throw new AppServiceError(
-      'ليس لديك الصلاحية الكافية لتنفيذ هذا الإجراء.',
-      403,
-      'FORBIDDEN'
-    );
-  }
-  return ctx;
+  return assertAnyPermission(db, token, [requiredPermission]);
 }

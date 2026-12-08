@@ -252,6 +252,13 @@ const dbHolder: DbHolder = {
 };
 const getDb = () => dbHolder.current;
 runMigrations(getDb(), logger);
+// LAN PDF sharing has been disabled in the application settings.
+// Clear the legacy flag before synchronising the sample-sharing server.
+getDb().prepare(`
+  UPDATE system_settings
+  SET value = '0', updated_at = ?, updated_by = NULL
+  WHERE key = 'lan_server_enabled' AND value <> '0'
+`).run(new Date().toISOString());
 const expiredSessionCleanupTimer = setInterval(() => {
   try {
     getDb().prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());

@@ -18,7 +18,7 @@ import {
   type UserSummary,
 } from '../types.ts';
 import { recordAuditLog } from './auditService.ts';
-import { assertPermission } from './rbacService.ts';
+import { assertAnyPermission, assertPermission } from './rbacService.ts';
 
 export interface UsersQueryParams {
   search?: string;
@@ -446,8 +446,14 @@ export function setUserPermissionOverrides(
 ): UserPermissionOverride[] {
   const ctx = assertPermission(db, token, 'users.update');
   const target = db
-    .prepare(`SELECT id, username, deleted_at FROM users WHERE id = ?`)
-    .get(userId) as { id: number; username: string; deleted_at: string | null } | undefined;
+    .prepare(`
+      SELECT u.id, u.username, u.deleted_at, r.code AS role_code
+      FROM users u JOIN roles r ON r.id = u.role_id
+      WHERE u.id = ?
+    `)
+    .get(userId) as
+    | { id: number; username: string; deleted_at: string | null; role_code: RoleCode }
+    | undefined;
 
   if (!target || target.deleted_at !== null) {
     throw new AppServiceError('المستخدم غير موجود.', 404, 'USER_NOT_FOUND');
@@ -458,12 +464,29 @@ export function setUserPermissionOverrides(
     .all() as Array<{ id: number; code: PermissionCode }>;
   const permMap = new Map(permRows.map((p) => [p.code, p.id]));
 
+  const roleManagementChange = overrides.find((item) => item.permission_code === 'roles.manage');
+  if (roleManagementChange && ctx.user.role_code !== 'manager') {
+    throw new AppServiceError('تخويل إدارة مصفوفة الأدوار أو سحب هذا التخويل متاح للمدير حصراً.', 403, 'ROLE_MANAGEMENT_DELEGATION_MANAGER_ONLY');
+  }
+  const previousRoleManagement = db.prepare(`
+    SELECT up.effect FROM user_permissions up
+    JOIN permissions p ON p.id = up.permission_id
+    WHERE up.user_id = ? AND p.code = 'roles.manage'
+  `).get(userId) as { effect: 'grant' | 'revoke' } | undefined;
+  const finalOverrides = overrides.filter((item) => item.permission_code !== 'roles.manage');
+  if (target.role_code !== 'manager') {
+    if (ctx.user.role_code === 'manager' && roleManagementChange) finalOverrides.push(roleManagementChange);
+    else if (ctx.user.role_code !== 'manager' && previousRoleManagement) {
+      finalOverrides.push({ permission_code: 'roles.manage', effect: previousRoleManagement.effect });
+    }
+  }
+
   db.transaction(() => {
     db.prepare(`DELETE FROM user_permissions WHERE user_id = ?`).run(userId);
     const insert = db.prepare(
       `INSERT INTO user_permissions (user_id, permission_id, effect) VALUES (?, ?, ?)`
     );
-    for (const item of overrides) {
+    for (const item of finalOverrides) {
       const pid = permMap.get(item.permission_code);
       if (!pid) continue;
       if (item.effect !== 'grant' && item.effect !== 'revoke') continue;
@@ -497,7 +520,7 @@ export function getRolesAndPermissionsMatrix(
   roles: Array<RoleRecord & { permissions: PermissionCode[] }>;
   allPermissions: PermissionRecord[];
 } {
-  assertPermission(db, token, 'roles.view');
+  assertAnyPermission(db, token, ['roles.view', 'roles.manage']);
   const roles = db
     .prepare(`SELECT * FROM roles ORDER BY id ASC`)
     .all() as RoleRecord[];
@@ -561,6 +584,7 @@ export function updateRolePermissions(
   }
 
   const finalCodes = new Set<PermissionCode>(permissionCodes);
+  if (role.code !== 'manager') finalCodes.delete('roles.manage');
   if (role.code === 'manager') {
     for (const required of PROTECTED_MANAGER_PERMS) {
       finalCodes.add(required);
