@@ -22,7 +22,6 @@ import { PvtAnalysesView } from './components/views/PvtAnalysesView.tsx';
 import { RecycleBinView } from './components/views/RecycleBinView.tsx';
 import { ReportingCenterView } from './components/views/ReportingCenterView.tsx';
 import { ReportsArchiveView } from './components/views/ReportsArchiveView.tsx';
-import { SafetyRecordsView } from './components/views/SafetyRecordsView.tsx';
 import { SamplesView } from './components/views/SamplesView.tsx';
 import { SettingsView } from './components/views/SettingsView.tsx';
 import { UsersView } from './components/views/UsersView.tsx';
@@ -184,7 +183,9 @@ function PvtApplication() {
             ? 'settings'
             : raw === 'roles'
               ? 'users'
-              : target.section;
+              : raw === 'safety'
+                ? 'dashboard'
+                : target.section;
     setActiveSection(normalized);
     setFocusRequest({
       section: normalized,
@@ -353,14 +354,6 @@ function PvtApplication() {
       case 'meetings_tasks':
         return (
           <MeetingsTasksView
-            session={session}
-            bootStatus={bootStatus}
-            focusRequest={viewFocus}
-          />
-        );
-      case 'safety':
-        return (
-          <SafetyRecordsView
             session={session}
             bootStatus={bootStatus}
             focusRequest={viewFocus}

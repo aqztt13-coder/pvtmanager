@@ -16,7 +16,6 @@ import {
   Mail,
   PackageCheck,
   Printer,
-  ShieldAlert,
   ShieldCheck,
   TestTubes,
   Trash2,
@@ -63,6 +62,7 @@ function normalizeSection(raw: string | undefined): NavSectionId {
   if (!raw) return 'dashboard';
   if (raw === 'recycle_bin') return 'recycle';
   if (raw === 'pvt_analyses') return 'pvt';
+  if (raw === 'safety') return 'dashboard';
   return raw as NavSectionId;
 }
 
@@ -348,7 +348,6 @@ export function DashboardView({
   const canReportsArchive = has('reports_archive.view');
   const canOperations = has('operations.view');
   const canMeetingsTasks = has('meetings_tasks.view');
-  const canSafety = has('safety.view');
   const canReporting = has('reports_export.view');
   const canBackup = has('backup.view');
   const canSettings = has('settings.view');
@@ -520,19 +519,6 @@ export function DashboardView({
       icon: CalendarCheck2,
       actionLabel: 'المتابعة',
       onAction: () => onNavigate('meetings_tasks'),
-    });
-  }
-
-  if (summary.openSafetyRecordsCount !== null && canSafety) {
-    kpiCards.push({
-      key: 'safety',
-      title: 'السلامة المهنية (HSE)',
-      value: summary.openSafetyRecordsCount,
-      subtext: `حالات حرجة/عالية: ${summary.criticalSafetyCount ?? 0}`,
-      highlight: (summary.criticalSafetyCount ?? 0) > 0 ? 'danger' : undefined,
-      icon: ShieldAlert,
-      actionLabel: 'سجل السلامة',
-      onAction: () => onNavigate('safety'),
     });
   }
 

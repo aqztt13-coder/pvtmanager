@@ -569,17 +569,6 @@ export function getDashboardSummary(
     });
   }
 
-  if (safetyAlerts.criticalOrHighOpenCount > 0 && canSafety) {
-    notifications.push({
-      id: 'safety-critical-open',
-      severity: 'alert',
-      title: 'تنبيهات سلامة مختبرية مفتوحة',
-      description: `توجد ${safetyAlerts.criticalOrHighOpenCount} حالة سلامة ذات أولوية عالية أو حرجة بانتظار الإغلاق والمعالجة التصحيحية.`,
-      created_at: nowIso,
-      targetSection: 'safety',
-    });
-  }
-
   if (recycleTotalRaw > 0 && has('recycle_bin.view')) {
     notifications.push({
       id: 'recycle-bin-pending',

@@ -21,7 +21,6 @@ import {
   Printer,
   Search,
   Settings,
-  ShieldAlert,
   Sun,
   TestTubes,
   Trash2,
@@ -56,7 +55,6 @@ export type NavSectionId =
   | 'reports_archive'
   | 'daily_operations'
   | 'meetings_tasks'
-  | 'safety'
   | 'reporting'
   | 'backup'
   | 'users'
@@ -151,12 +149,6 @@ const NAV_ITEMS: NavItem[] = [
     label: 'الاجتماعات والمهام',
     requiredPermission: 'meetings_tasks.view',
     icon: CalendarCheck2,
-  },
-  {
-    id: 'safety',
-    label: 'سجلات السلامة (HSE)',
-    requiredPermission: 'safety.view',
-    icon: ShieldAlert,
   },
   {
     id: 'reporting',
